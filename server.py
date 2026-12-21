@@ -35,13 +35,13 @@ def index():
     return send_from_directory(".", "index.html")
 
 # Never serve secrets or server code: dotfiles (.env, .git), Python, or anything outside the app folder.
-BLOCKED = (".py", ".pyc", ".env", ".pem", ".key")
+BLOCKED = (".py", ".pyc", ".env", ".pem", ".key", ".ini", ".yaml", ".yml", ".mako", ".sql", ".dump", ".bak")
 
 
 @app.route("/<path:path>")
 def static_files(path):
     parts = path.replace("\\", "/").split("/")
-    if any(p.startswith(".") for p in parts) or path.lower().endswith(BLOCKED) or "__pycache__" in parts:
+    if any(p.startswith(".") for p in parts) or path.lower().endswith(BLOCKED) or "__pycache__" in parts or parts[0] in {"migrations", "terra_foundation"}:
         return "Not found", 404
     if os.path.isfile(path):
         return send_from_directory(".", path)
