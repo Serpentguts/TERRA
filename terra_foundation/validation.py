@@ -1,10 +1,10 @@
 """Scientific evidence triage, not species identification or reward calculation."""
 from dataclasses import dataclass
 from datetime import date
-from enum import StrEnum
+from enum import Enum
 
 
-class ReviewStatus(StrEnum):
+class ReviewStatus(str, Enum):
     NEEDS_EVIDENCE = "needs_evidence"
     PENDING_REVIEW = "pending_review"
     VERIFIED = "verified"

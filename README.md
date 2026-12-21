@@ -448,3 +448,7 @@ Type `Trich` (both starter names), `Trichoc` (one), `RICH` (both substring match
 
 For a manual review, use Tab/Shift+Tab and the skip link. Type `Trich`, navigate with arrows and Enter, reopen with an arrow, dismiss with Escape, and keep an unlisted name. Check that Enter on an active suggestion does not save. Type `2024-02-29` (valid) and `2025-02-29` (invalid), then choose a calendar date and verify the text updates. Confirm local-only save/publishing notices. Submit an empty name, reload to verify persistence, preview an image then save/reload to verify it is not retained, cancel and confirm deletion, and inspect the exported JSON. Resize to a narrow mobile viewport. Review with a screen reader (not yet audited). No merge or deployment is required to review this feature branch.
 
+
+### Optional server-side foundation
+
+See [Foundation Sprint 01](docs/FOUNDATION-SPRINT-01.md) for the PostGIS setup, migration instructions, scientific review and rewards boundaries, and actual audit/test results. The existing local-only browser workflows are unchanged.
