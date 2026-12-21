@@ -27,7 +27,11 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
       const u = new URL(url);
       if (!u.pathname.startsWith('/api/') || u.pathname === '/api/health') return route.continue();
       calls.push(u.pathname + u.search);
-      if (!online) return route.abort();
+      if (!online) {
+        // Reproduce a session/approval refresh while the worker owns the draft.
+        await page.evaluate(() => TerraField.reload());
+        return route.abort();
+      }
       if (u.pathname === '/api/identify') return route.fulfill({ json: { source: 'plantnet', remaining: 400, results: [
         { scientificName: 'Polystichum munitum', commonNames: ['Western sword fern'], family: 'Dryopteridaceae', score: 0.81, gbifKey: 5274864 },
         { scientificName: 'Blechnum spicant', commonNames: ['Deer fern'], family: 'Blechnaceae', score: 0.06, gbifKey: 2650863 }] } });
@@ -115,11 +119,16 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     await page.waitForFunction(() => document.querySelectorAll('.draft-card').length === 2);
     await page.click('#inbox-approve-all');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('terra.observations.v1')).length === 4);
+    await page.waitForFunction(() => document.querySelectorAll('.draft-card').length === 0);
 
     // Offline: drafts wait, then resume when back online.
     await page.selectOption('#field-group-active', 'plant');
     online = false;
+    const offlineRequest = page.waitForRequest(r => r.url() === origin + '/api/identify');
     await page.setInputFiles('#field-photos', { name: 'fern2.jpg', mimeType: 'image/jpeg', buffer: SF });
+    await offlineRequest;
+    await page.waitForFunction(() => !document.querySelector('.draft-card.working'));
+    assert.equal(await page.locator('.draft-card.queued').count(), 0, 'refresh must not revert an in-flight draft to queued');
     await page.waitForFunction(() => document.querySelector('.draft-card.waiting'));
     assert.match(await page.locator('.draft-card .draft-state').textContent(), /Waiting for connection/);
     online = true;

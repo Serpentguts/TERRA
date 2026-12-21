@@ -86,6 +86,22 @@ class FoundationDBChecks(unittest.TestCase):
 @unittest.skipUnless(HAS_DB_DEPS and os.environ.get("TERRA_RUN_DB_TESTS") == "1",
                      "Requires opt-in migrated disposable PostGIS database")
 class LivePostGIS(unittest.TestCase):
+    def test_blank_reference_cannot_authorize_verification(self):
+        from terra_foundation.db import build_engine
+        from terra_foundation.schema import evidence
+        from terra_foundation.services import create_observation, record_review
+        engine = build_engine()
+        self.addCleanup(engine.dispose)
+        with engine.connect() as conn:  # close rolls back the synthetic rows
+            obs = create_observation(conn, owner_ref=str(uuid4()), client_id="blank-ref",
+                                     observed_on=TODAY, organism_group="plant", organism_name="Fern",
+                                     notes="", privacy="hidden")
+            conn.execute(evidence.insert().values(id=uuid4(), observation_id=obs,
+                                                  kind="photo", reference=" \t\n"))
+            with self.assertRaisesRegex(ValueError, "minimum evidence"):
+                record_review(conn, observation_id=obs, reviewer_ref="synthetic-reviewer",
+                              status=ReviewStatus.VERIFIED, rationale="empty reference", as_of=TODAY)
+
     def test_science_reward_and_observation_transaction(self):
         import sqlalchemy as sa
         from terra_foundation.db import build_engine

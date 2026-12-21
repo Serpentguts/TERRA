@@ -58,8 +58,9 @@ def record_review(conn: Connection, *, observation_id: UUID, reviewer_ref: str,
     obs = conn.execute(sa.select(observations).where(observations.c.id == observation_id)
                        .with_for_update()).mappings().one()
     if status == ReviewStatus.VERIFIED:
-        kinds = tuple(conn.execute(sa.select(evidence.c.kind).where(
-            evidence.c.observation_id == observation_id)).scalars())
+        refs = conn.execute(sa.select(evidence.c.kind, evidence.c.reference).where(
+            evidence.c.observation_id == observation_id))
+        kinds = tuple(kind for kind, reference in refs if reference.strip())
         readiness = assess_evidence(organism_name=obs["organism_name"], observed_on=obs["observed_on"],
                                     evidence_kinds=kinds, as_of=as_of)
         if readiness.status != ReviewStatus.PENDING_REVIEW:

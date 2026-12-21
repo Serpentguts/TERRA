@@ -73,11 +73,11 @@ class LocalAppChecks(unittest.TestCase):
         run.assert_called_once_with(host="127.0.0.1", port=8091)
 
     def test_manifest_and_markup(self):
-        manifest = json.loads(Path("ditto.json").read_text())
+        manifest = json.loads(Path("ditto.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["entrypoint"], "index.html")
         self.assertIn("Field Summary", manifest["description"])
         parser = Markup()
-        parser.feed(Path("index.html").read_text())
+        parser.feed(Path("index.html").read_text(encoding="utf-8"))
         self.assertEqual(len(parser.ids), len(set(parser.ids)), "Duplicate HTML IDs")
         self.assertTrue(set(parser.labels).issubset(parser.ids), "Orphaned labels")
         for required in ["observation-form", "identification-form", "import-preview", "project-form", "project-report", "project-error"]:

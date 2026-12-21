@@ -62,7 +62,16 @@ const SPECIES = name => ({
     const body = sent[0].toString('latin1');
     assert.match(body, /name="image"; filename="photo\.jpg"\r\nContent-Type: image\/jpeg/);
     assert.match(body, /name="organ"\r\n\r\nauto/);
-    assert.doesNotMatch(body, /PNG/, 'original file not sent');
+    // Chromium's random multipart boundary can itself contain "PNG".
+    const boundary = body.slice(0, body.indexOf('\r\n'));
+    const parts = body.split(boundary).slice(1, -1);
+    assert.equal(parts.length, 2, 'only image and organ may be sent');
+    const image = parts.find(part => part.includes('name="image"'));
+    const payload = Buffer.from(image.slice(image.indexOf('\r\n\r\n') + 4, -2), 'latin1');
+    assert.deepEqual([...payload.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.deepEqual([...payload.subarray(-2)], [0xff, 0xd9]);
+    assert.equal(sent[0].includes(PNG), false, 'original file not sent');
+    assert.doesNotMatch(parts.join(''), /PNG/, 'no PNG data in form parts');
     assert.doesNotMatch(body, /name="(name|notes|date|privacy|location)"/);
 
     // Use the top suggestion: species info, form filled, saved with taxon.

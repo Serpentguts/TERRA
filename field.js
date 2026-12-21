@@ -180,10 +180,18 @@ const TerraField = (() => {
 
   // ---------- state ----------
   let sessions = [], drafts = [], urls = new Map(), running = false;
+  let workerDraft = null;
   const activeSession = () => sessions.find(s => !s.ended) ?? null;
   const thumbUrl = d => { if (!urls.has(d.id) && d.thumb) urls.set(d.id, URL.createObjectURL(d.thumb)); return urls.get(d.id); };
   async function reload() {
-    try { [sessions, drafts] = await Promise.all([all("sessions"), all("drafts")]); }
+    // IndexedDB still holds "queued" until the worker commits its result.
+    // Keep its live object even when the write completes during this read.
+    const pending = workerDraft;
+    try {
+      [sessions, drafts] = await Promise.all([all("sessions"), all("drafts")]);
+      drafts = drafts.map(d => d.id === workerDraft?.id ? workerDraft :
+        d.id === pending?.id && d.status === "queued" ? pending : d);
+    }
     catch { $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = []; }
     drafts.sort((a, b) => (a.capturedAt ?? a.added).localeCompare(b.capturedAt ?? b.added));
     render();
@@ -252,14 +260,16 @@ const TerraField = (() => {
       for (;;) {
         const d = drafts.find(x => x.status === "queued" || x.status === "waiting");
         if (!d) break;
+        workerDraft = d;
         d.status = "working"; render();
         try { await work(d); }
         catch (e) { d.status = "waiting"; d.error = e.message; await put("drafts", d); render(); break; }
         d.error = null;
         await put("drafts", d);
+        workerDraft = null;
         render();
       }
-    } finally { running = false; }
+    } finally { workerDraft = null; running = false; }
   }
   // Choosing another guess (or a nearby species) re-gathers info for it.
   async function choose(d, i, name) {
@@ -491,7 +501,13 @@ const TerraField = (() => {
     $("field-status").textContent = "Session ended. Your drafts are in the agent inbox below.";
   });
   $("field-photos").addEventListener("change", event => { addPhotos(event.target.files); event.target.value = ""; });
-  $("field-group-active").addEventListener("change", async () => { const s = activeSession(); if (s) { await put("sessions", { ...s, group: $("field-group-active").value }); await reload(); } });
+  $("field-group-active").addEventListener("change", async () => {
+    const s = activeSession();
+    if (!s) return;
+    s.group = $("field-group-active").value;
+    try { await put("sessions", s); }
+    catch { await reload(); $("field-status").textContent = "Couldn't save the field group."; }
+  });
   $("inbox-approve-all").addEventListener("click", async () => {
     for (const d of drafts.filter(x => x.status === "ready")) { const c = document.querySelector(`.draft-card[data-draft="${d.id}"]`); if (c) await approve(d, c); }
   });
