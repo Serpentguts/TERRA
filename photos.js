@@ -50,7 +50,7 @@ const TerraPhotos = (() => {
     } finally { URL.revokeObjectURL(url); }
   }
   // Save up to four photos for an observation. Returns how many were saved.
-  async function save(observationId, files) {
+  async function save(observationId, files, field = null) {
     const images = files.filter(file => file instanceof Blob && file.type.startsWith("image/")).slice(0, MAX_PER_OBSERVATION);
     if (!images.length) return 0;
     const encoded = [];
@@ -59,7 +59,13 @@ const TerraPhotos = (() => {
     const db = await open();
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
-    encoded.forEach((photo, index) => store.put({ id: `${observationId}:${index}`, observationId, index, ...photo, savedAt: new Date().toISOString() }));
+    // For a field attempt, recheck the journal immediately before staging. The caller
+    // holds the draft lock; ordinary journal photos do not carry an attempt marker.
+    if (field) field.check();
+    try {
+      encoded.forEach((photo, index) => store.put({ id: `${observationId}:${index}`, observationId, index, ...photo,
+        ...(field ? { fieldAttempt: field.attempt } : {}), savedAt: new Date().toISOString() }));
+    } catch (error) { tx.abort(); throw error; }
     await done(tx);
     document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: { observationId } }));
     return encoded.length;
@@ -96,5 +102,44 @@ const TerraPhotos = (() => {
     await done(tx);
     document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: {} }));
   }
-  return Object.freeze({ save, forObservation, covers, counts, remove, MAX_PER_OBSERVATION });
+  // Only remove identified, unreferenced field staging rows. No orphan sweep: a row without
+  // proof of origin may be valid historical evidence. For an older unmarked row, compare
+  // the re-encoded evidence byte-for-byte before allowing explicit draft deletion.
+  const equalBlob = async (a, b) => {
+    if (!(a instanceof Blob) || !(b instanceof Blob) || a.size !== b.size) return false;
+    const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]);
+    const u = new Uint8Array(x), v = new Uint8Array(y);
+    return u.every((byte, i) => byte === v[i]);
+  };
+  async function discardFieldStage(id, photo, checkUnreferenced) {
+    const rows = await forObservation(id);
+    if (!rows.length) { checkUnreferenced(); return; }
+    // On insecure/older browsers with no cross-tab lock, keep staged evidence and
+    // ask the user to retry in a secure supported context rather than race another tab.
+    if (!navigator.locks) throw Error("Cross-tab protection unavailable");
+    if (rows.length !== 1 || rows[0].id !== `${id}:0` || rows[0].index !== 0) throw Error("Unrecognized field evidence");
+    const row = rows[0];
+    if (!row.fieldAttempt) {
+      const original = await encode(photo);
+      if (!(await equalBlob(row.full, original.full)) || !(await equalBlob(row.thumb, original.thumb))) throw Error("Unverified historical photo");
+    }
+    const db = await open();
+    const tx = db.transaction(STORE, "readwrite"), store = tx.objectStore(STORE);
+    const completion = done(tx);
+    // Re-read the exact row inside the write transaction. A fresh journal check must
+    // succeed before deletion; never interpret corrupt/blocked storage as an empty journal.
+    const req = store.get(row.id);
+    req.onsuccess = () => {
+      try {
+        checkUnreferenced();
+        const current = req.result;
+        if (!current || current.observationId !== id || current.savedAt !== row.savedAt || current.fieldAttempt !== row.fieldAttempt ||
+            current.full?.size !== row.full?.size || current.thumb?.size !== row.thumb?.size) throw Error("Evidence changed");
+        store.delete(row.id);
+      } catch { tx.abort(); }
+    };
+    await completion;
+    document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: { observationId: id } }));
+  }
+  return Object.freeze({ save, forObservation, covers, counts, remove, discardFieldStage, MAX_PER_OBSERVATION });
 })();

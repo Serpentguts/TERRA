@@ -492,11 +492,28 @@ document.querySelector("#remove-photo").addEventListener("click", () => {
 window.addEventListener("pagehide", clearPreview);
 
 let savingDiscovery = false;
+const fieldFormSnapshot = () => JSON.stringify({
+  fields: [...new FormData(form)],
+  location: TerraMaps.observation.read(),
+  taxon: typeof TerraAgent !== "undefined" ? TerraAgent.taxonFor(document.querySelector("#name").value.trim() || "Unknown") : null,
+  savePhotos: document.querySelector("#save-photos").checked,
+  project: discoveryProject.value, projectObservation: projectObservation.value
+});
 async function saveDiscovery(withProject = false) {
   if (savingDiscovery) return;
   savingDiscovery = true;
+  const fieldDraftId = typeof TerraField !== "undefined" ? TerraField.editingId() : null;
   try {
-    const fieldDraftId = typeof TerraField !== "undefined" ? TerraField.editingId() : null;
+    if (fieldDraftId) {
+      await TerraField.withDraftOperation(fieldDraftId, () => saveDiscoveryLocked(withProject, fieldDraftId),
+        () => showError(formError, "This field draft is busy in another save or tab. Retry when it finishes."));
+    } else await saveDiscoveryLocked(withProject, null);
+  } catch {
+    showError(formError, "The save could not be completed. Your form and field draft are kept. Review the journal before retrying.");
+  } finally { savingDiscovery = false; }
+}
+async function saveDiscoveryLocked(withProject, fieldDraftId) {
+    if (fieldDraftId && TerraField.editingId() !== fieldDraftId) return;
     showError(formError, "");
     const data = new FormData(form);
     const observation = {
@@ -523,6 +540,7 @@ async function saveDiscovery(withProject = false) {
       try { projectMembership(observation); }
       catch (error) { showError(formError, `Nothing added. ${error.message}`); return; }
     }
+    const fieldSnapshot = fieldDraftId ? fieldFormSnapshot() : null;
     load();
     if (!storageReady) return;
     const fingerprintOf = ({ id, ...fields }) => JSON.stringify(fields);
@@ -542,14 +560,16 @@ async function saveDiscovery(withProject = false) {
         return;
       }
       try {
-        fieldPhotoCount = await TerraPhotos.save(observation.id, photoFiles);
+        fieldPhotoCount = await TerraField.stageField(observation, photoFiles);
         if (fieldPhotoCount !== Math.min(photoFiles.length, TerraPhotos.MAX_PER_OBSERVATION)) throw Error("Missing photo");
       } catch {
         showError(formError, "Photo couldn't be stored. The original field draft and its photo are kept. Retry Save.");
         return;
       }
-      if (TerraField.editingId() !== fieldDraftId || previewFile !== photoFiles[0]) {
-        showError(formError, "The field edit changed during photo storage. The original draft is kept; retry from the inbox.");
+      // Compare all current form values, the selected privacy/map, taxon and project,
+      // not just the photo identity. Never commit the old snapshot or reset newer edits.
+      if (TerraField.editingId() !== fieldDraftId || previewFile !== photoFiles[0] || fieldFormSnapshot() !== fieldSnapshot) {
+        showError(formError, "The field edit changed during photo storage. Your latest form edits and original draft are kept. Review and press Save again.");
         return;
       }
       if (!TerraJournal.saveField(observation)) {
@@ -594,7 +614,16 @@ async function saveDiscovery(withProject = false) {
         .catch(() => { status.textContent = `Saved “${savedName}”, but its photo couldn't be stored in this browser (storage blocked or full). The observation itself is safe.`; });
     }
     document.querySelector("#name").focus();
-  } finally { savingDiscovery = false; }
+    // The form reset is synchronous with the verified journal commit; subsequent
+    // cleanup cannot clear any new form edits. Keep the receipt if cleanup fails.
+    if (fieldDraftId) {
+      TerraField.cancelEdit(true);
+      try {
+        await TerraField.finishSavedDraft(fieldDraftId);
+        document.querySelector("#field-status").textContent = "Record and photo saved; inbox cleanup complete.";
+      }
+      catch { document.querySelector("#field-status").textContent = "Record and photo saved, but draft cleanup failed. Finish saved draft cleanup in the inbox."; await TerraField.reload(); }
+    }
 }
 form.addEventListener("submit", event => { event.preventDefault(); saveDiscovery(); });
 // For other parts of TERRA (field sessions, iNaturalist posting): add or update a journal record
@@ -605,6 +634,8 @@ const stableRecord = record => JSON.stringify(TerraData.pick(record), (_, value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 const fieldRecordMatches = (existing, record) => !existing || stableRecord(existing) === stableRecord(record);
 const TerraJournal = Object.freeze({
+  fieldRecord(id) { return readObservations().find(r => r.id === id) ?? null; },
+  sameFieldRecord(a, b) { return Boolean(a && b && validObservation(a) && validObservation(b) && stableRecord(a) === stableRecord(b)); },
   canSaveField(record) {
     load();
     return storageReady && validObservation(record) && fieldRecordMatches(observations.find(r => r.id === record.id), record);
