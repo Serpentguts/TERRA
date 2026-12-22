@@ -86,6 +86,13 @@ class FoundationDBChecks(unittest.TestCase):
 @unittest.skipUnless(HAS_DB_DEPS and os.environ.get("TERRA_RUN_DB_TESTS") == "1",
                      "Requires opt-in migrated disposable PostGIS database")
 class LivePostGIS(unittest.TestCase):
+    def test_migrated_schema_has_no_application_drift(self):
+        from alembic.config import Config
+        from alembic import command
+        # Fresh and repeat upgrades must not generate a DROP for PostGIS's
+        # extension-owned spatial_ref_sys or changes to the four app tables.
+        command.check(Config("alembic.ini"))
+
     def test_blank_reference_cannot_authorize_verification(self):
         from terra_foundation.db import build_engine
         from terra_foundation.schema import evidence
