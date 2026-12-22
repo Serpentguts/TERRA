@@ -3,6 +3,8 @@ import json
 import os
 import runpy
 import unittest
+import tempfile
+import re
 from unittest.mock import patch
 from html.parser import HTMLParser
 from pathlib import Path
@@ -46,6 +48,35 @@ class LocalAppChecks(unittest.TestCase):
         self.assertEqual(self.client.get("/api/health").json, {"status": "ok"})
         self.assertEqual(self.client.get("/does-not-exist").status_code, 404)
         self.assertEqual(self.client.post("/api/projects", json={}).status_code, 405)
+
+    def test_only_reviewed_assets_are_public(self):
+        html = Path("index.html").read_text(encoding="utf-8")
+        paths = re.findall(r'<script src="([^"]+)"|<link rel="stylesheet" href="([^"]+)"', html)
+        for script, style in paths:
+            with self.client.get("/" + (script or style)) as response:
+                self.assertEqual(response.status_code, 200, script or style)
+        with self.client.get("/data/world-outline.js") as response:
+            self.assertEqual(response.status_code, 200)
+
+    def test_private_backups_and_symlinks_are_not_served(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for name in ("journal-backup.json", "observations.csv", "notes.txt", "private.js", "app.js"):
+                (root / name).write_text("private test fixture", encoding="utf-8")
+            with patch("server.APP_ROOT", root):
+                for path in ("journal-backup.json", "observations.csv", "notes.txt", "private.js", "static/journal-backup.json", ".env", ".git/config", "server.py"):
+                    with self.client.get("/" + path) as response:
+                        self.assertEqual(response.status_code, 404, path)
+                with self.client.get("/app.js") as response:
+                    self.assertEqual(response.status_code, 200)
+                (root / "app.js").unlink()
+                try:
+                    (root / "app.js").symlink_to(root / "journal-backup.json")
+                except (OSError, NotImplementedError):
+                    # Windows without symlink privileges still exercises the deny list.
+                    return
+                with self.client.get("/app.js") as response:
+                    self.assertEqual(response.status_code, 404)
 
     def test_combined_panels_are_served(self):
         response = self.client.get("/")

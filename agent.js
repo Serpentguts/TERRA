@@ -218,8 +218,8 @@ const TerraAgent = (() => {
   document.addEventListener("terra:photo-previewed", event => {
     photo = event.detail.file; card.hidden = false;
     stepState = {}; setSteps(stepState); results.replaceChildren(); info.hidden = true;
-    status.textContent = auto.checked ? "" : "Press Identify to get plant suggestions for this photo.";
-    if (auto.checked) identify();
+    status.textContent = auto.checked && !event.detail.fromField ? "" : "Press Identify to explicitly request external plant suggestions for this photo.";
+    if (auto.checked && !event.detail.fromField) identify();
   });
   document.addEventListener("terra:photo-cleared", () => { photo = null; run++; identifyButton.disabled = false; if (!chosen) card.hidden = true; });
 

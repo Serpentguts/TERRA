@@ -1,8 +1,8 @@
 "use strict";
 
 // Field sessions: start a session, add photos as you go (straight from the phone's camera), and the
-// TERRA agent works through them in the background: plant ID with Pl@ntNet, species info from GBIF,
-// iNaturalist and Wikipedia, and what's seen near where you took the photo. Each photo becomes a
+// TERRA agent works through them in the background when explicitly permitted: plant ID with
+// Pl@ntNet, species info from GBIF, iNaturalist and Wikipedia, and nearby observations. Each photo becomes a
 // DRAFT in the agent inbox. Nothing reaches your journal until you approve it; you can edit or
 // delete any draft. The agent also asks questions to help you write your OWN notes. Posting to
 // iNaturalist sends only your words (machine-written text isn't allowed there); for now it's a
@@ -21,6 +21,15 @@ const TerraField = (() => {
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const pct = n => `${Math.round(n * 100)}%`;
   const round1 = n => Math.round(n * 10) / 10;
+  // Missing consent and privacy on inherited drafts must never grant permission.
+  const privacyOf = d => ["approximate", "exact", "hidden"].includes(d.privacy) ? d.privacy : "hidden";
+  const canAnalyze = d => d.analysisConsent === true;
+  const canLookup = d => d.nearbyConsent === true && privacyOf(d) !== "hidden" && Boolean(d.location);
+  const reviewView = d => ({ ...d, privacy: privacyOf(d), location: privacyOf(d) === "hidden" ? null : d.location, nearby: canLookup(d) ? d.nearby : null });
+  const reviewWriteUp = d => {
+    const view = reviewView(d);
+    return view.nearby === d.nearby && privacyOf(d) !== "hidden" ? d.writeUp : compose(view);
+  };
 
   // ---------- pure helpers (tested in node) ----------
   // The busiest stretch of the year from a 12-month histogram, e.g. "March to May".
@@ -43,11 +52,12 @@ const TerraField = (() => {
     const pick = d.guesses?.[d.chosen ?? 0], sp = d.species, near = d.nearby;
     const common = pick?.commonName || sp?.inat?.commonName, sci = sp?.gbif?.canonicalName || pick?.scientificName;
     if (pick) {
-      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : "GBIF");
+      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : pick.source === "inat" ? "iNaturalist" : "GBIF");
       lines.push(`Best guess: ${common ? `${common} (${sci})` : sci}${typeof pick.score === "number" ? `, ${pct(pick.score)} match from Pl@ntNet` : ""}.`);
       const others = (d.guesses ?? []).filter((_, i) => i !== (d.chosen ?? 0)).slice(0, 2);
       if (others.length) lines.push(`Also possible: ${others.map(o => `${o.commonName || o.scientificName}${typeof o.score === "number" ? ` (${pct(o.score)})` : ""}`).join(", ")}.`);
-    } else lines.push(d.group && d.group !== "plant"
+    } else if (d.analysisConsent === false) lines.push("External photo analysis is off. Enter a name from your own observations.");
+    else lines.push(d.group && d.group !== "plant"
       ? `No photo ID for ${GROUP_LABEL[d.group]?.toLowerCase() ?? "this group"} yet. Pick a name from what's common nearby, or type your own.`
       : "No confident photo match. Try a closer, sharper photo of one leaf or flower, or type a name.");
     if (sp?.gbif) { sources.add("GBIF"); const g = sp.gbif; const tax = [g.family && `family ${g.family}`, g.order && `order ${g.order}`].filter(Boolean).join(", "); if (tax) lines.push(`Taxonomy: ${tax}.`); }
@@ -61,7 +71,8 @@ const TerraField = (() => {
     }
     if (near?.common?.length) { sources.add("iNaturalist"); lines.push(`Commonly seen nearby${d.group ? ` (${GROUP_LABEL[d.group]?.toLowerCase()})` : ""}: ${near.common.slice(0, 5).map(c => c.commonName || c.name).join(", ")}.`); }
     if (sp?.wikipedia?.extract) { sources.add("Wikipedia"); lines.push(sp.wikipedia.extract.split(/(?<=\.)\s/)[0]); }
-    if (!d.location) lines.push("No location: the photo had no GPS and the device location wasn't available. Add one before posting.");
+    if (d.privacy === "hidden") lines.push("Location is private.");
+    else if (!d.location) lines.push("No location: the photo had no GPS and the device location wasn't available. Add one before posting.");
     lines.push("This is a draft from the TERRA agent. Check it against what you saw.");
     return { summary: lines.join("\n").slice(0, 4000), sources: [...sources] };
   }
@@ -82,7 +93,7 @@ const TerraField = (() => {
     const record = { id, type: group, name: chosenName.slice(0, 120), notes: (notes ?? "").trim().slice(0, 2000), date, privacy: effectivePrivacy, location };
     const sci = g?.canonicalName || pick?.scientificName;
     if (sci && d.nameFromAgent === chosenName) {
-      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : "gbif",
+      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : pick?.source === "inat" && !g ? "inat" : "gbif",
         gbifKey: Number.isInteger(g?.key) && g.key > 0 ? g.key : Number.isInteger(pick?.gbifKey) && pick.gbifKey > 0 ? pick.gbifKey : undefined,
         score: typeof pick?.score === "number" && pick.score >= 0 && pick.score <= 1 ? pick.score : undefined,
         rank: typeof g?.rank === "string" ? g.rank.toLowerCase().slice(0, 30) : undefined, family: (g?.family || pick?.family || "").slice(0, 60) || undefined,
@@ -132,7 +143,7 @@ const TerraField = (() => {
       const total = (near.months ?? []).reduce((a, b) => a + b, 0);
       if (when && total >= 5 && near.months[m] / total < 0.03) out.push({ ask: `Usually seen ${when} near here. Anything unusual about this one?`, label: "Timing" });
     }
-    if (!d.location) out.push({ ask: "No GPS on this photo. Where were you?", label: "Place" });
+    if (!d.location && d.privacy !== "hidden") out.push({ ask: "No GPS on this photo. Where were you?", label: "Place" });
     for (const [ask, lbl] of GROUP_PROMPTS[d.group] ?? GROUP_PROMPTS.other) out.push({ ask, label: lbl });
     return out.slice(0, 5);
   }
@@ -183,7 +194,7 @@ const TerraField = (() => {
   });
 
   // ---------- state ----------
-  let sessions = [], drafts = [], urls = new Map(), running = false;
+  let sessions = [], drafts = [], urls = new Map(), running = false, rerun = false;
   const activeSession = () => sessions.find(s => !s.ended) ?? null;
   const thumbUrl = d => { if (!urls.has(d.id) && d.thumb) urls.set(d.id, URL.createObjectURL(d.thumb)); return urls.get(d.id); };
   async function reload() {
@@ -200,22 +211,23 @@ const TerraField = (() => {
     const list = [...files].filter(f => /^image\//.test(f.type)).slice(0, 30);
     if (!list.length) return;
     $("field-status").textContent = `Adding ${list.length} photo${list.length === 1 ? "" : "s"}…`;
-    let device = null, askedDevice = false;
+    let device = null, askedDevice = false, added = 0;
     for (const file of list) {
       let meta = {};
       try { meta = TerraExif.read(await file.slice(0, 256 * 1024).arrayBuffer()); } catch { /* No EXIF. */ }
-      let location = Number.isFinite(meta.lat) ? { lat: meta.lat, lon: meta.lon, accuracy: 20, source: "photo" } : null;
-      if (!location && session.useDevice) { if (!askedDevice) { device = await deviceSpot(); askedDevice = true; } location = device; }
+      let location = privacyOf(session) !== "hidden" && Number.isFinite(meta.lat) && Number.isFinite(meta.lon) ? { lat: meta.lat, lon: meta.lon, accuracy: 20, source: "photo" } : null;
+      if (privacyOf(session) !== "hidden" && !location && session.useDevice === true) { if (!askedDevice) { device = await deviceSpot(); askedDevice = true; } location = device; }
       try {
         const [photo, thumb] = await Promise.all([shrink(file, 1600), shrink(file, 360)]);
         const now = new Date();
         const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
         const taken = meta.taken && meta.taken.slice(0, 10) <= today() ? meta.taken : local;
-        await put("drafts", { id: uid(), sessionId: session.id, added: now.toISOString(), capturedAt: taken, location, group: session.group, status: "queued", photo, thumb, guesses: [], chosen: 0, species: null, nearby: null, writeUp: null, note: "" });
-      } catch { $("field-status").textContent = "One photo couldn't be read. Try a JPEG or PNG."; }
+        await put("drafts", { id: uid(), sessionId: session.id, added: now.toISOString(), capturedAt: taken, location, privacy: privacyOf(session), analysisConsent: session.analysisConsent === true, nearbyConsent: session.nearbyConsent === true, group: session.group, status: "queued", photo, thumb, guesses: [], chosen: 0, species: null, nearby: null, writeUp: null, note: "" });
+        added++;
+      } catch { /* Report failed capture or storage below; never claim it was added. */ }
     }
     await reload();
-    $("field-status").textContent = `${list.length} photo${list.length === 1 ? "" : "s"} added. The agent is on it${navigator.onLine === false ? " as soon as you're back online" : ""}.`;
+    $("field-status").textContent = `${added} of ${list.length} photos added to drafts.${added < list.length ? " A photo couldn't be read or stored. Keep the original and retry." : ""}`;
     run();
   }
 
@@ -229,8 +241,9 @@ const TerraField = (() => {
   }
   async function work(d) {
     const notes = [];
-    d.guesses = [];
-    if (d.group === "plant") {
+    d.guesses = []; d.species = null; d.nearby = null;
+    d.analysisConsent = canAnalyze(d); d.nearbyConsent = d.nearbyConsent === true;
+    if (canAnalyze(d) && d.group === "plant") {
       try {
         const form = new FormData(); form.append("image", d.photo, "photo.jpg"); form.append("organ", "auto");
         const r = await api("/api/identify", { method: "POST", body: form });
@@ -239,87 +252,135 @@ const TerraField = (() => {
     }
     const pick = d.guesses[0];
     if (pick) { try { d.species = await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`); } catch (e) { if (e.code === "offline") throw e; } }
-    if (d.location) {
+    if (canLookup(d)) {
       const q = new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, ...(pick ? { name: pick.scientificName } : {}) });
       try { d.nearby = await api(`/api/nearby?${q}`); } catch (e) { if (e.code === "offline") throw e; notes.push("Nearby records unavailable right now."); }
     }
     if (pick) d.nameFromAgent = titleCase(pick.commonName || d.species?.inat?.commonName || pick.scientificName);
-    d.writeUp = compose(d);
+    d.writeUp = compose(reviewView(d));
     if (notes.length) d.writeUp.summary = `${notes.join(" ")}\n${d.writeUp.summary}`;
     d.status = "ready";
   }
   const titleCase = s => String(s ?? "").replace(/\b\w/g, c => c.toUpperCase()).slice(0, 120);
   async function run() {
-    if (running) return;
+    if (running) { rerun = true; return; }
     running = true;
+    rerun = false;
     try {
       for (;;) {
         const d = drafts.find(x => x.status === "queued" || x.status === "waiting");
         if (!d) break;
         d.status = "working"; render();
         try { await work(d); }
-        catch (e) { d.status = "waiting"; d.error = e.message; await put("drafts", d); render(); break; }
+        catch (e) { d.status = "waiting"; d.error = e.message; await put("drafts", d); await reload(); break; }
         d.error = null;
         await put("drafts", d);
-        render();
+        await reload();
       }
-    } finally { running = false; }
+    } finally {
+      running = false;
+      if (rerun) queueMicrotask(run);
+    }
   }
   // Choosing another guess (or a nearby species) re-gathers info for it.
   async function choose(d, i, name) {
-    if (name) d.guesses = [...d.guesses, { scientificName: name, commonName: "", source: "gbif" }], i = d.guesses.length - 1;
-    d.chosen = i; delete d.typedName;
+    if (name) d.guesses = [...d.guesses, { scientificName: name, commonName: "", source: "inat" }], i = d.guesses.length - 1;
+    d.chosen = i; delete d.typedName; d.species = null;
     const pick = d.guesses[i];
     d.status = "working"; render();
     try {
-      d.species = await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`);
-      if (d.location) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
+      d.species = canAnalyze(d) ? await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`) : null;
+      if (canLookup(d)) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
     } catch { /* Keep what we have. */ }
     d.nameFromAgent = titleCase(pick.commonName || d.species?.inat?.commonName || pick.scientificName);
-    d.writeUp = compose(d); d.status = "ready";
-    await put("drafts", d); render();
+    d.writeUp = compose(reviewView(d)); d.status = "ready";
+    await put("drafts", d); await reload();
   }
 
   // ---------- review ----------
+  const approving = new Set();
   async function approve(d, card, { post = false } = {}) {
-    const name = card.querySelector(".draft-name").value, group = card.querySelector(".draft-group").value;
-    const notes = card.querySelector(".draft-notes").value, privacy = card.querySelector(".draft-privacy").value;
-    const record = toRecord(d, { id: uid(), name, group, notes, privacy, today: today(), GEO: TerraData.GEO, GEO_CELL: TerraData.GEO_CELL });
-    if (!TerraJournal.add(record)) { card.querySelector(".draft-status").textContent = "Couldn't save to your journal (storage blocked or full). The draft is kept."; return false; }
-    try { await TerraPhotos.save(record.id, [new File([d.photo], "photo.jpg", { type: "image/jpeg" })]); } catch { /* The record is safe without its photo. */ }
-    await del("drafts", d.id);
-    if (urls.has(d.id)) { URL.revokeObjectURL(urls.get(d.id)); urls.delete(d.id); }
-    TerraScreens.toast(`Added “${record.name}” to your journal.`, { href: "#journal", label: "View" });
-    if (post) await postToInat(record);
-    await reload();
-    return true;
+    if (approving.has(d.id) || d.status !== "ready") return false;
+    if (editing === d.id) { card.querySelector(".draft-status").textContent = "Finish saving in the Record form, or remove its preview to cancel that edit."; return false; }
+    approving.add(d.id);
+    const controls = [...card.querySelectorAll("button, input, select, textarea")];
+    const disabled = controls.map(c => c.disabled);
+    controls.forEach(c => c.disabled = true);
+    const report = message => {
+      const current = document.querySelector(`.draft-card[data-draft="${CSS.escape(d.id)}"] .draft-status`);
+      if (current) current.textContent = message;
+    };
+    try {
+      const name = card.querySelector(".draft-name").value, group = card.querySelector(".draft-group").value;
+      const notes = card.querySelector(".draft-notes").value, privacy = privacyOf(d);
+      const record = toRecord({ ...d, writeUp: reviewWriteUp(d) }, { id: d.id, name, group, notes, privacy, today: today(), GEO: TerraData.GEO, GEO_CELL: TerraData.GEO_CELL });
+      // Stable draft ID makes retries safe across reloads. Never remove evidence before both stores commit.
+      if (!TerraJournal.canSaveField(record)) { report("A journal record with this draft ID already differs, or storage is unavailable. Draft kept; review the journal."); return false; }
+      try {
+        if (await TerraPhotos.save(record.id, [new File([d.photo], "photo.jpg", { type: "image/jpeg" })]) !== 1) throw Error("No photo saved");
+      } catch { report("Photo couldn't be stored. The draft and its photo are kept. Retry approval."); return false; }
+      if (!TerraJournal.saveField(record)) { report("Couldn't save to your journal. The draft and its photo are kept. Retry approval."); return false; }
+      try { await del("drafts", d.id); }
+      catch { report("Journal and photo saved, but draft cleanup failed. Retry to finish without a second record."); return false; }
+      if (urls.has(d.id)) { URL.revokeObjectURL(urls.get(d.id)); urls.delete(d.id); }
+      TerraScreens.toast(`Added “${record.name}” to your journal.`, { href: "#journal", label: "View" });
+      if (post) await postToInat(record);
+      await reload();
+      return true;
+    } finally {
+      approving.delete(d.id);
+      controls.forEach((c, i) => c.disabled = disabled[i]);
+      const current = document.querySelector(`.draft-card[data-draft="${CSS.escape(d.id)}"]`);
+      if (current && current !== card) for (const control of current.querySelectorAll("button, input, select, textarea"))
+        control.disabled = control.classList.contains("draft-privacy") && !d.location;
+    }
   }
   async function remove(d) {
+    if (approving.has(d.id) || editing === d.id) return;
     await del("drafts", d.id);
     if (urls.has(d.id)) { URL.revokeObjectURL(urls.get(d.id)); urls.delete(d.id); }
     await reload();
   }
   // Hand a draft to the full Record form for detailed edits; it leaves the inbox when saved.
-  let editing = null;
+  let editing = null, transferring = false;
   function editInForm(d, card) {
+    if (approving.has(d.id)) return;
     editing = d.id;
+    transferring = true;
+    if (typeof TerraAgent !== "undefined") TerraAgent.reset();
     const group = card.querySelector(".draft-group").value, privacy = card.querySelector(".draft-privacy").value;
     $("organism-choice").value = GROUP_LABEL[group]; $("organism-choice").dispatchEvent(new Event("input", { bubbles: true }));
     $("name").value = card.querySelector(".draft-name").value;
     $("date").value = (d.capturedAt ?? today()).slice(0, 10); $("date").dispatchEvent(new Event("input", { bubbles: true }));
     $("notes").value = card.querySelector(".draft-notes").value;
-    const p = d.location ? privacy : "hidden";
+    const p = d.location ? privacyOf(d) : "hidden";
+    TerraMaps.resetObservation();
+    $("project-observation").value = "";
     $("privacy").value = p; $("privacy").dispatchEvent(new Event("change", { bubbles: true }));
     if (d.location && p !== "hidden") {
       const r = toRecord(d, { id: "x", name: "x", group, notes: "", privacy: p, today: today(), GEO: TerraData.GEO, GEO_CELL: TerraData.GEO_CELL }).location;
       try { if (r.kind === "point") TerraMaps.observation.select(r.x, r.y); else if (r.kind === "region") TerraMaps.observation.select(r.x1, r.y1, r.x2, r.y2); } catch { /* Pick on the map. */ }
     }
     const transfer = new DataTransfer(); transfer.items.add(new File([d.photo], "field-photo.jpg", { type: "image/jpeg" }));
-    $("photo").files = transfer.files; $("photo").dispatchEvent(new Event("change", { bubbles: true }));
-    $("field-status").textContent = "Draft moved to the form below. It leaves the inbox when you save.";
+    $("save-photos").checked = true;
+    try { $("photo").files = transfer.files; $("photo").dispatchEvent(new Event("change", { bubbles: true })); }
+    finally { transferring = false; }
+    $("field-status").textContent = "Draft copied to the form below. It stays in the inbox until its record and photo are saved.";
     $("organism-choice").scrollIntoView({ block: "center", behavior: "smooth" });
   }
-  document.addEventListener("terra:observation-saved", () => { if (editing) { const id = editing; editing = null; del("drafts", id).then(reload).catch(() => {}); } });
+  function cancelEdit() {
+    if (!editing || transferring) return;
+    editing = null;
+    $("field-status").textContent = "Field edit ended. The original draft is still in the inbox.";
+  }
+  document.addEventListener("terra:observation-saved", event => {
+    const { fieldDraftId, evidenceSaved } = event.detail ?? {};
+    if (!fieldDraftId || evidenceSaved < 1) return;
+    if (editing === fieldDraftId) editing = null;
+    del("drafts", fieldDraftId).then(reload).catch(() => {
+      $("field-status").textContent = "Record and photo saved; draft cleanup failed. Retry the unchanged draft to finish.";
+    });
+  });
 
   // ---------- iNaturalist ----------
   const readToken = () => { try { const t = JSON.parse(localStorage.getItem(INAT_KEY)); return tokenFresh(t) ? t : null; } catch { return null; } };
@@ -358,7 +419,7 @@ const TerraField = (() => {
   function render() {
     const s = activeSession();
     $("field-idle").hidden = Boolean(s); $("field-active").hidden = !s;
-    if (s) $("field-meta").textContent = `${s.name} · started ${new Date(s.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${drafts.filter(d => d.sessionId === s.id).length} photo${drafts.filter(d => d.sessionId === s.id).length === 1 ? "" : "s"}`;
+    if (s) $("field-meta").textContent = `${s.name} · started ${new Date(s.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${drafts.filter(d => d.sessionId === s.id).length} photo${drafts.filter(d => d.sessionId === s.id).length === 1 ? "" : "s"} · ${privacyOf(s)} · analysis ${s.analysisConsent === true ? "on" : "off"} · nearby ${s.nearbyConsent === true && privacyOf(s) !== "hidden" ? "on" : "off"}`;
     const strip = $("field-strip"); strip.replaceChildren();
     for (const d of drafts.filter(x => s && x.sessionId === s.id)) {
       const li = el("li", `field-thumb ${d.status}`); li.dataset.draft = d.id;
@@ -413,7 +474,8 @@ const TerraField = (() => {
     const img = el("img", "draft-photo"); img.src = thumbUrl(d); img.alt = "Your photo";
     const body = el("div", "draft-body");
     const when = d.capturedAt ? new Date(d.capturedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
-    const where = d.location ? `${d.location.lat.toFixed(3)}, ${d.location.lon.toFixed(3)} (${d.location.source === "photo" ? "from photo" : "from device"})` : "No location";
+    const view = reviewView(d);
+    const where = privacyOf(d) === "hidden" ? "Location hidden" : d.location ? `${d.location.lat.toFixed(3)}, ${d.location.lon.toFixed(3)} (${d.location.source === "photo" ? "from photo" : "from device"})` : "No location";
     body.append(el("p", "draft-meta", `${when} · ${where}`));
     if (d.status !== "ready") { body.append(el("p", "draft-state", d.error ? `${statusText[d.status]}: ${d.error}` : statusText[d.status])); c.append(img, body); return c; }
     // Guesses
@@ -425,7 +487,7 @@ const TerraField = (() => {
       });
       body.append(g);
     }
-    if (d.nearby?.common?.length && (!d.guesses.length || d.group !== "plant")) {
+    if (view.nearby?.common?.length && (!d.guesses.length || d.group !== "plant")) {
       const g = el("div", "draft-guesses"); g.append(el("small", "", "Common near here:"));
       for (const x of d.nearby.common.slice(0, 6)) { const b = el("button", "draft-guess", x.commonName || x.name); b.type = "button"; b.addEventListener("click", () => choose(d, null, x.name)); g.append(b); }
       body.append(g);
@@ -436,12 +498,22 @@ const TerraField = (() => {
     for (const [v, label] of Object.entries(GROUP_LABEL)) group.append(new Option(label, v, false, v === d.group));
     group.addEventListener("change", async () => { d.group = group.value; d.status = "queued"; d.species = null; d.nearby = null; await put("drafts", d); render(); run(); });
     const privacy = el("select", "draft-privacy"); privacy.setAttribute("aria-label", "Location privacy");
-    for (const [v, label] of [["approximate", "Approximate location"], ["exact", "Exact location"], ["hidden", "Hide location"]]) privacy.append(new Option(label, v, false, v === (d.location ? (activeSession()?.privacy ?? "approximate") : "hidden")));
+    for (const [v, label] of [["approximate", "Approximate location"], ["exact", "Exact location"], ["hidden", "Hide location"]]) privacy.append(new Option(label, v, false, v === (d.location ? privacyOf(d) : "hidden")));
     if (!d.location) privacy.disabled = true;
+    privacy.addEventListener("change", async () => {
+      if (approving.has(d.id)) return;
+      const previous = d.privacy;
+      d.privacy = privacy.value;
+      // Keep historical raw evidence locally, but never display/use hidden coordinates.
+      // No new requests are made by switching privacy.
+      try { await put("drafts", d); }
+      catch { d.privacy = previous; privacy.value = privacyOf(d); }
+      render();
+    });
     row.append(name, group, privacy);
     body.append(row);
     const write = el("details", "draft-writeup"); write.open = true;
-    write.append(el("summary", "", "Agent write-up (stays in TERRA)"), el("p", "", d.writeUp?.summary ?? ""));
+    write.append(el("summary", "", "Agent write-up (stays in TERRA)"), el("p", "", reviewWriteUp(d)?.summary ?? ""));
     body.append(write);
     // Your notes: the agent asks, you answer. Tap a question to add its line, then type or dictate.
     const notes = el("textarea", "draft-notes"); notes.rows = 3; notes.maxLength = 2000; notes.placeholder = "Your field notes, in your own words. Tap a question above to start."; notes.setAttribute("aria-label", "Your notes");
@@ -451,7 +523,7 @@ const TerraField = (() => {
     requestAnimationFrame(grow);
     const asks = el("div", "note-prompts"); asks.setAttribute("role", "group"); asks.setAttribute("aria-label", "Questions for your notes");
     asks.append(el("small", "note-prompts-label", "The agent asks:"));
-    for (const p of notePrompts(d)) {
+    for (const p of notePrompts(view)) {
       const b = el("button", "note-prompt", p.ask); b.type = "button"; b.dataset.label = p.label;
       b.addEventListener("click", () => {
         const r = addPromptLine(notes.value, p.label);
@@ -474,6 +546,7 @@ const TerraField = (() => {
     body.append(actions, el("p", "draft-status", ""));
     body.lastChild.setAttribute("role", "status");
     c.append(img, body);
+    if (approving.has(d.id)) for (const control of c.querySelectorAll("button, input, select, textarea")) control.disabled = true;
     return c;
   }
   function renderToken() {
@@ -486,8 +559,11 @@ const TerraField = (() => {
   // ---------- wiring ----------
   $("field-start").addEventListener("click", async () => {
     const session = { id: uid(), name: `Field session · ${new Date().toLocaleDateString([], { month: "short", day: "numeric" })}`, started: new Date().toISOString(), ended: null,
-      group: $("field-group").value, privacy: $("field-privacy").value, useDevice: $("field-device").checked };
+      group: $("field-group").value, privacy: $("field-privacy").value, useDevice: $("field-device").checked, analysisConsent: $("field-analysis-consent").checked, nearbyConsent: $("field-nearby-consent").checked };
     try { await put("sessions", session); } catch { $("field-status").textContent = "Couldn't start a session: browser storage is blocked."; return; }
+    $("field-analysis-consent").checked = false;
+    $("field-nearby-consent").checked = false;
+    $("field-device").checked = false;
     await reload();
     $("field-status").textContent = "Session started. Add photos as you go; the agent drafts each one.";
   });
@@ -511,6 +587,6 @@ const TerraField = (() => {
   $("inat-forget").addEventListener("click", () => { try { localStorage.removeItem(INAT_KEY); } catch { /* Nothing saved. */ } render(); });
   window.addEventListener("online", run);
   reload().then(run);
-  return Object.freeze({ season, compose, toRecord, inatFields, tokenFresh, notePrompts, addPromptLine, postToInat, readToken, GROUP_LABEL, INAT_LIVE, reload, run });
+  return Object.freeze({ season, compose, toRecord, inatFields, tokenFresh, notePrompts, addPromptLine, postToInat, readToken, GROUP_LABEL, INAT_LIVE, reload, run, editingId: () => editing, isTransferring: () => transferring, cancelEdit });
 })();
 if (typeof module !== "undefined") module.exports = TerraField;

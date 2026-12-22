@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from flask import Flask, send_from_directory, jsonify, request
 
 
@@ -25,29 +26,71 @@ import agent_api  # noqa: E402  (after .env so keys are visible)
 import weather_api  # noqa: E402
 import inat_api  # noqa: E402
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 34 * 1024 * 1024  # Up to 4 photos to post to iNaturalist (each route checks its own limit).
 # Preview-only until publication is explicitly enabled server-side in a reviewed environment.
 app.config["INAT_POST_ENABLED"] = os.environ.get("TERRA_INAT_POST_ENABLED") == "1"
 PORT = int(os.environ.get("PORT", 8080))
 
-# --- Serve frontend ---
+# --- Serve only the reviewed public assets, never arbitrary repository files. ---
+APP_ROOT = Path(__file__).resolve().parent
+PUBLIC_ASSETS = frozenset({
+    "agent.js",
+    "app.js",
+    "avatars.js",
+    "basemap.js",
+    "dashboard.js",
+    "data/world-outline.js",
+    "dex.js",
+    "ditto.json",
+    "exif.js",
+    "export-sheet.js",
+    "export-ui.js",
+    "feed-data.js",
+    "feed.js",
+    "field.js",
+    "index.html",
+    "local-data.js",
+    "local-map.js",
+    "map.js",
+    "photos.js",
+    "profile.js",
+    "quests.js",
+    "resume.js",
+    "rewards.js",
+    "styles.css",
+    "terrarium-life.js",
+    "terrarium.js",
+    "ui.js",
+    "validate-ui.js",
+    "validators.js",
+    "vendor/leaflet/leaflet.css",
+    "vendor/leaflet/leaflet.js",
+    "vendor/topojson-client/topojson-client.min.js",
+    "visits.js",
+    "weather.js",
+    "xlsx-writer.js",
+    "xp.js",
+})
+
+
 @app.route("/")
 def index():
-    return send_from_directory(".", "index.html")
-
-# Never serve secrets or server code: dotfiles (.env, .git), Python, or anything outside the app folder.
-BLOCKED = (".py", ".pyc", ".env", ".pem", ".key")
+    return static_files("index.html")
 
 
 @app.route("/<path:path>")
 def static_files(path):
-    parts = path.replace("\\", "/").split("/")
-    if any(p.startswith(".") for p in parts) or path.lower().endswith(BLOCKED) or "__pycache__" in parts:
+    if path not in PUBLIC_ASSETS:
         return "Not found", 404
-    if os.path.isfile(path):
-        return send_from_directory(".", path)
-    return "Not found", 404
+    candidate = APP_ROOT / path
+    # Even an allowlisted filename must not be a symlink to a private file.
+    try:
+        if candidate.resolve() != candidate or not candidate.is_file():
+            return "Not found", 404
+    except (OSError, RuntimeError):
+        return "Not found", 404
+    return send_from_directory(APP_ROOT, path)
 
 # --- API routes ---
 @app.route("/api/health")
