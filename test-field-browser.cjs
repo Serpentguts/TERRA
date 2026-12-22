@@ -66,6 +66,10 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     assert.equal(await page.locator('#field-active').isVisible(), false);
     assert.match(await page.locator('#inbox-list').textContent(), /No drafts yet/);
     await page.selectOption('#field-privacy', 'approximate');
+    for (const id of ['#field-device', '#field-analysis-consent', '#field-nearby-consent']) {
+      assert.equal(await page.locator(id).isChecked(), false, id + ' starts unchecked');
+      await page.check(id);
+    }
     await page.click('#field-start');
     await page.locator('#field-active').waitFor();
     assert.match(await page.locator('#field-meta').textContent(), /Field session · .* · 0 photos/);
