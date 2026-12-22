@@ -73,6 +73,58 @@ test('iNaturalist gets your name, date, place and notes, never the write-up', ()
   assert.equal(F.tokenFresh(null), false);
 });
 
+test('iNaturalist never converts old schematic locations to geographic coordinates', () => {
+  const base = { name: 'Example fern', date: '2024-03-13', notes: 'Field note' };
+  const cases = [
+    { privacy: 'exact', location: { version: 1, space: D.SPACE, kind: 'point', x: 40, y: 50 } },
+    { privacy: 'approximate', location: { version: 1, space: D.SPACE, kind: 'region', x1: 20, y1: 30, x2: 40, y2: 50 } },
+  ];
+  for (const fields of cases) {
+    const record = { ...base, ...fields };
+    assert.ok(D.location(record.location, record.privacy), 'valid legacy record');
+    const before = JSON.stringify(record);
+    const f = F.inatFields(record);
+    assert.deepEqual(f, { ...base, scientificName: null, privacy: record.privacy });
+    assert.equal(JSON.stringify(record), before, 'journal record is not modified');
+  }
+});
+
+test('iNaturalist withholds hidden, missing, malformed and incompatible locations', () => {
+  const point = { version: 1, space: D.GEO, kind: 'point', x: 40, y: 50 };
+  const region = { version: 1, space: D.GEO, kind: 'region', x1: 20, y1: 30, x2: 40, y2: 50 };
+  for (const record of [
+    { privacy: 'hidden', location: point },
+    { privacy: 'hidden', location: region },
+    { privacy: 'hidden', location: { version: 1, space: D.GEO, kind: 'withheld' } },
+    { privacy: 'exact', location: { ...point, space: 'unknown-space' } },
+    { privacy: 'exact', location: { ...point, version: 2 } },
+    { privacy: 'exact', location: { ...point, x: 181 } },
+    { privacy: 'exact', location: { ...point, y: NaN } },
+    { privacy: 'exact', location: { ...point, x: '40' } },
+    { privacy: 'exact', location: { ...point, accuracy: 12 } },
+    { privacy: 'exact', location: region },
+    { privacy: 'approximate', location: point },
+    { privacy: 'approximate', location: { ...region, x2: 10 } },
+    { privacy: 'exact' },
+    { privacy: 'approximate', location: null },
+    { privacy: 'public', location: point },
+  ]) {
+    const payload = F.inatFields({ name: 'Example', date: '2024-03-13', notes: '', ...record });
+    for (const key of ['lat', 'lon', 'accuracy']) assert.equal(Object.hasOwn(payload, key), false, JSON.stringify(record));
+  }
+});
+
+test('iNaturalist retains valid geographic points, regions and geographic boundary values', () => {
+  const base = { name: 'Example', date: '2024-03-13', notes: '' };
+  for (const [x, y] of [[0, 0], [-180, -90], [180, 90], [-122.41942, 37.77491]]) {
+    const f = F.inatFields({ ...base, privacy: 'exact', location: { version: 1, space: D.GEO, kind: 'point', x, y } });
+    assert.deepEqual([f.lon, f.lat, f.accuracy], [x, y, 10]);
+  }
+  const f = F.inatFields({ ...base, privacy: 'approximate', location: { version: 1, space: D.GEO, kind: 'region', x1: 179.7, y1: 89.7, x2: 180, y2: 90 } });
+  assert.deepEqual([f.lon, f.lat], [179.85, 89.85]);
+  assert.ok(Number.isFinite(f.accuracy) && f.accuracy > 0);
+});
+
 test('note prompts: questions for your own notes, shaped by what the agent noticed', () => {
   const asks = d => F.notePrompts(d, new Date('2024-03-13')).map(p => p.label);
   assert.deepEqual(asks({ group: 'plant', location: { lat: 1, lon: 1 } }), ['Flowers/fruit', 'Habitat', 'Count']);

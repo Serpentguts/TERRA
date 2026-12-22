@@ -399,10 +399,23 @@ function render() {
         const link = element("a", "card-inat", "On iNaturalist ↗");
         link.href = observation.inat.url; link.target = "_blank"; link.rel = "noopener noreferrer";
         card.append(link);
-      } else if (typeof TerraField !== "undefined") {
+      } else {
+        // The initial journal render precedes field.js. Resolve the helper on click, so saved
+        // observations (including restored legacy records) retain their preview button on reload.
         const post = element("button", "text-button card-inat-post", "Post to iNaturalist");
         post.type = "button";
-        post.addEventListener("click", async () => { post.disabled = true; post.textContent = "Posting…"; if (!(await TerraField.postToInat(observation))) { post.disabled = false; post.textContent = "Post to iNaturalist"; } });
+        post.addEventListener("click", async () => {
+          if (typeof TerraField === "undefined") {
+            status.textContent = "iNaturalist preview is unavailable. Reload TERRA to try again.";
+            return;
+          }
+          post.disabled = true;
+          post.textContent = "Posting…";
+          if (!(await TerraField.postToInat(observation))) {
+            post.disabled = false;
+            post.textContent = "Post to iNaturalist";
+          }
+        });
         card.append(post);
       }
     }

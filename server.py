@@ -27,6 +27,8 @@ import inat_api  # noqa: E402
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 34 * 1024 * 1024  # Up to 4 photos to post to iNaturalist (each route checks its own limit).
+# Preview-only until publication is explicitly enabled server-side in a reviewed environment.
+app.config["INAT_POST_ENABLED"] = os.environ.get("TERRA_INAT_POST_ENABLED") == "1"
 PORT = int(os.environ.get("PORT", 8080))
 
 # --- Serve frontend ---
@@ -92,6 +94,8 @@ def nearby():
 
 @app.route("/api/inat/observations", methods=["POST"])
 def inat_post():
+    if not app.config["INAT_POST_ENABLED"]:
+        return jsonify({"error": "posting_disabled", "message": "iNaturalist publication is disabled; preview only."}), 403
     # The browser sends the user's own token per request; it is never stored on this server.
     import json as _json
     try:
