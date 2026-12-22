@@ -1,0 +1,19 @@
+# Development database only; the existing Flask server runs on the host.
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: terra
+      POSTGRES_USER: terra
+      POSTGRES_PASSWORD: ${TERRA_DB_PASSWORD:?Set TERRA_DB_PASSWORD in your shell or private .env}
+    ports:
+      - "127.0.0.1:${TERRA_DB_PORT:-5432}:5432"
+    volumes:
+      - terra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U terra -d terra"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+volumes:
+  terra_pgdata:
