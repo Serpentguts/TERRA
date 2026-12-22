@@ -16,24 +16,65 @@ The opt-in PostgreSQL schema stores observation ownership references, stable cli
 
 Owner and reviewer references are provisional identifiers rather than an authentication system. The service layer assumes trusted, authorized callers and verified evidence references. No new public write or read API, synchronization, account linkage, public location sharing, or photo storage is exposed. Hidden and approximate records never store an exact point; approximate geometry is withheld pending a region model. Schematic local map coordinates are not WGS84 coordinates and must never be silently converted. Legacy six-field records, richer optional metadata, backup formats and photos remain untouched; a future explicit import/sync will require a versioned mapping and consent. A review change does not yet revoke previously issued XP; adjustment/reversal accounting is deferred. Existing frontend rewards remain local/demo only.
 
-## Local development
+## Windows development setup
 
-1. To retain the existing local-only mode, install `requirements.txt` and run `python server.py` as before.
-2. For database development, install `requirements-foundation.txt`.
-3. Set a strong dev-only `TERRA_DB_PASSWORD` and run `docker compose up -d db`. The database port binds to loopback; named volume `terra_pgdata` retains data. Do not remove the volume.
-4. Export `TERRA_DATABASE_URL=postgresql+psycopg://terra:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/terra` in the shell (use the chosen dev port if not 5432). Alembic requires this explicit variable; it does not load the Flask .env file. Never commit credentials.
-5. On a new disposable database, run `python -m alembic upgrade head`. PostGIS extension creation requires suitable DB privileges. No migration runs at Flask startup. Destructive downgrade is intentionally disabled.
-6. Run `python -m unittest discover -v` and `node --test $(ls test-*.cjs | grep -v browser)`. With the migrated disposable database configured, set `TERRA_RUN_DB_TESTS=1` and repeat the Python suite; the synthetic integration test rolls back its transaction. CI is configured to run these checks on a fresh PostGIS service, not deploy.
+Use PowerShell in the repository root. The local-only UI needs Python and `requirements.txt` alone. For the full review use Docker Desktop with Linux containers, Python 3.13, Node.js and npm. Reuse an existing virtual environment if present.
 
-## Actual verification
+```powershell
+if (!(Test-Path .venv\Scripts\python.exe)) { python -m venv .venv }
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pip install -r requirements-foundation.txt
+& $py -m pip check
+npm.cmd install --no-save --package-lock=false playwright@1.66.1
+.\node_modules\.bin\playwright.cmd install chromium --only-shell
+```
 
-- Baseline: 21 Python tests passed; 67 standalone JavaScript tests passed.
-- Sprint: 28 Python tests passed, 1 live PostGIS integration test skipped; 67 standalone JavaScript tests passed.
-- Alembic offline SQL generation passed, including geometry, GiST index, constraints and review identity sequence.
-- Live PostgreSQL/PostGIS migration and Compose runtime unverified locally: Docker and PostgreSQL executables absent. GitHub Actions configuration has not run.
-- Browser suites blocked by missing Playwright Chromium executable and broken system Chromium launcher (missing binary). The JavaScript tests above are not browser tests.
-- No deployment or data migration was attempted.
+Keep configuration private. For a **new** development volume only, the following creates a local file with a random URL-safe password. For an existing volume, reuse its original credentials. Changing the file does not reset a database password. Keep an existing `.env` intact and add missing settings privately using `.env.example`. Use URL encoding for special characters in the connection URL. Never print or commit the file.
 
-## Next increment
+```powershell
+if (!(Test-Path .env)) {
+    $pw = [guid]::NewGuid().ToString('N')
+    New-Item -ItemType File -Path .env -Value "TERRA_DB_PASSWORD=$pw`nTERRA_DATABASE_URL=postgresql+psycopg://terra:$pw@127.0.0.1:5432/terra`n" | Out-Null
+    Remove-Variable pw
+}
+```
 
-Review PR #33 and the outstanding autocomplete commits; verify the fresh PostGIS migration and test suite on CI or local Docker. Then design account/workspace authorization, evidence storage and provenance, privacy-preserving observation import/sync (including region geometry and opt-in), review permissions and revocable rewards. Only then wire the existing UI to authenticated APIs.
+Compose reads `.env`. Alembic requires an explicit shell variable. This example expects one unquoted URL for the standard local development port. Check the target before running migrations. The database role needs permission to create PostGIS. Preserve the named volume. Destructive downgrade is disabled.
+
+```powershell
+docker compose up -d --no-recreate --wait db
+docker compose ps
+$env:TERRA_DATABASE_URL = ((Get-Content .env | Select-String '^TERRA_DATABASE_URL=').Line -split '=', 2)[1]
+if ($env:TERRA_DATABASE_URL -notmatch '@127\.0\.0\.1:5432/terra$') { throw 'Check development database target' }
+& $py -m alembic upgrade head
+if ($LASTEXITCODE) { throw 'Migration failed' }
+& $py -m alembic current
+$env:TERRA_RUN_DB_TESTS = '1'
+$env:PYTHONUTF8 = '0'
+& $py -W default -m unittest discover -v
+node --test (Get-ChildItem test-*.cjs -Exclude '*browser*').Name
+```
+
+Run each check independently and inspect its exit status. Live tests use synthetic rows and roll back. PostgreSQL sequences can advance. Use a dedicated development database. Without the opt-in flag the two live tests skip. Playwright is required even for the non-browser command because Node loads the shared screen helper.
+
+In a separate terminal run `.\.venv\Scripts\python.exe server.py` on loopback port 8080. Open [TERRA](http://localhost:8080/) and keep the existing browser profile and origin for your own journal. Chromium tests use isolated contexts. Run the following in the first terminal.
+
+```powershell
+$browserFiles = (Get-ChildItem test-*browser.cjs).Name
+foreach ($run in 1..3) {
+    node --test --test-concurrency=1 $browserFiles
+    if ($LASTEXITCODE) { throw "Browser run $run failed" }
+}
+```
+
+Serial execution limits Windows memory pressure. The tests keep their original assertion deadlines. Use `docker compose stop db` when finished to retain data.
+
+## Stabilization and verification
+
+The worker retains its active draft across IndexedDB refreshes. The field test forces a refresh during identification and checks offline waiting and recovery. The upload test checks JPEG bytes and form contents independently of random multipart separators. Windows markup reads use explicit UTF-8. Verification ignores blank evidence references.
+
+On 2026-12-21, Python passed 30/30 including 2 live PostGIS tests. Node passed 67/67 non-browser checks. Chromium passed 19/19 in each of three consecutive runs after the fixes, with no skips. The earlier exploratory browser run passed 18/19 before the multipart assertion correction.
+
+Verified on Windows with Python 3.13.14, Node 26.15.1, npm 11.21.3, Git 2.56.0.windows.2, Playwright 1.66.1, Docker 29.10.2, Compose 5.8.1, PostgreSQL 16.4 and PostGIS 3.4.3. The Python environment used Flask 3.1.3, SQLAlchemy 2.1.10, Alembic 1.20.1, psycopg 3.3.10 and GeoAlchemy2 0.21.0.
+
+See the [closure report](../SPRINT-01-CLOSURE.md) for timings, known limitations and merge scope.
