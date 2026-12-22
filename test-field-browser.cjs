@@ -50,6 +50,17 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     const journal = () => page.evaluate(() => JSON.parse(localStorage.getItem('terra.observations.v1') || '[]'));
     const ready = n => page.waitForFunction(n => document.querySelectorAll('.draft-card.ready').length === n, n, { timeout: 20000 });
+    // A group selection saves the session to IndexedDB and then renders the inbox.
+    // Wait for that render before adding a photo, which reads the active session.
+    async function selectGroup(group) {
+      await page.evaluate(() => {
+        window.__terraGroupRendered = false;
+        const observer = new MutationObserver(() => { observer.disconnect(); window.__terraGroupRendered = true; });
+        observer.observe(document.querySelector('#inbox-list'), { childList: true });
+      });
+      await page.selectOption('#field-group-active', group);
+      await page.waitForFunction(() => window.__terraGroupRendered === true);
+    }
 
     await page.goto(origin + '/#record');
     assert.equal(await page.locator('#field-active').isVisible(), false);
@@ -88,7 +99,7 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     await page.waitForFunction(() => document.querySelectorAll('.draft-card').length === 0);
 
     // A mushroom photo without GPS: device location, no photo ID, nearby fungi to choose from.
-    await page.selectOption('#field-group-active', 'fungus');
+    await selectGroup('fungus');
     await page.setInputFiles('#field-photos', { name: 'shroom.jpg', mimeType: 'image/jpeg', buffer: NOGPS });
     await ready(1);
     card = page.locator('.draft-card').first();
@@ -115,9 +126,12 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     await page.waitForFunction(() => document.querySelectorAll('.draft-card').length === 2);
     await page.click('#inbox-approve-all');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('terra.observations.v1')).length === 4);
+    // Journal records are persisted before their photos and draft deletion finish.
+    // Wait for the completed batch, not just the earlier journal write.
+    await page.waitForFunction(() => document.querySelectorAll('.draft-card').length === 0);
 
     // Offline: drafts wait, then resume when back online.
-    await page.selectOption('#field-group-active', 'plant');
+    await selectGroup('plant');
     online = false;
     await page.setInputFiles('#field-photos', { name: 'fern2.jpg', mimeType: 'image/jpeg', buffer: SF });
     await page.waitForFunction(() => document.querySelector('.draft-card.waiting'));
