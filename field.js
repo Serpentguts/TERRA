@@ -12,10 +12,11 @@
 const TerraField = (() => {
   const DB = "terra-field", INAT_KEY = "terra.inat.v1", TOKEN_LIFE = 24 * 3600 * 1000;
   // Real posting needs TERRA registered as an iNaturalist app (planned for the app release). Until
-  // then the post buttons open a preview of exactly what would be sent. Flip to true to post for real
-  // with a personal API token (the server route and token panel are already built).
-  // (Tests and local experiments can set window.TERRA_INAT_LIVE = true before this script loads.)
+  // then the post buttons open a preview of exactly what would be sent. Tests can set this UI flag
+  // before the script loads. The server has an independent, default-off publication gate; a UI flag
+  // alone cannot enable external posting.
   const INAT_LIVE = typeof window !== "undefined" && window.TERRA_INAT_LIVE === true;
+  const locationRules = typeof module !== "undefined" && module.exports ? require("./local-data.js") : TerraData;
   const GROUP_LABEL = { plant: "Plant", fungus: "Mushroom", reptile: "Reptile", insect: "Insect", fish: "Fish", microorganism: "Microorganism", mammal: "Mammal", bird: "Bird", other: "Other" };
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const pct = n => `${Math.round(n * 100)}%`;
@@ -94,8 +95,11 @@ const TerraField = (() => {
   function inatFields(r) {
     const f = { name: r.name, scientificName: r.taxon?.scientificName ?? null, date: r.date, privacy: r.privacy, notes: r.notes };
     const l = r.location;
-    if (l?.kind === "point") Object.assign(f, { lat: l.y, lon: l.x, accuracy: 10 });
-    else if (l?.kind === "region") {
+    // Legacy schematic coordinates are not GPS. Reuse the journal's version, coordinate
+    // and privacy checks; omit location entirely if it cannot be sent as geographic evidence.
+    if (r.privacy === "hidden" || l?.space !== locationRules.GEO || !locationRules.location(l, r.privacy)) return f;
+    if (l.kind === "point") Object.assign(f, { lat: l.y, lon: l.x, accuracy: 10 });
+    else if (l.kind === "region") {
       const lat = (l.y1 + l.y2) / 2, lon = (l.x1 + l.x2) / 2, dy = (l.y2 - l.y1) * 111320, dx = (l.x2 - l.x1) * 111320 * Math.cos(lat * Math.PI / 180);
       Object.assign(f, { lat: Math.round(lat * 1e5) / 1e5, lon: Math.round(lon * 1e5) / 1e5, accuracy: Math.round(Math.hypot(dx, dy) / 2) });
     }
@@ -324,8 +328,11 @@ const TerraField = (() => {
     let photos = 0;
     try { photos = Math.min(4, (await TerraPhotos.forObservation(record.id)).length); } catch { /* No photos stored. */ }
     const where = { exact: "Exact (public)", approximate: "Obscured (shown as an area, not a point)", hidden: "Private" }[f.privacy] ?? f.privacy;
+    const noCoordinates = f.privacy !== "hidden" && record.location?.space === locationRules.SPACE
+      ? "Schematic map (not geographic) · no coordinates"
+      : `${where} · no coordinates`;
     const rows = [["Name", f.name], ["Scientific name", f.scientificName || "None (stays a name guess)"], ["Date observed", f.date],
-      ["Location", f.lat != null ? `${where} · ${f.lat.toFixed(3)}, ${f.lon.toFixed(3)} ±${f.accuracy.toLocaleString("en")} m` : `${where} · no coordinates`],
+      ["Location", f.lat != null ? `${where} · ${f.lat.toFixed(3)}, ${f.lon.toFixed(3)} ±${f.accuracy.toLocaleString("en")} m` : noCoordinates],
       ["Photos", `${photos}`], ["Your notes", f.notes || "(none yet: add some in your journal before posting)"]];
     dl.replaceChildren(...rows.flatMap(([k, v]) => [el("dt", "", k), el("dd", k === "Your notes" ? "inat-preview-notes" : "", v)]));
     if (typeof dialog.showModal === "function") { if (!dialog.open) dialog.showModal(); } else dialog.setAttribute("open", "");

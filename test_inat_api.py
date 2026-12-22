@@ -58,9 +58,25 @@ class Nearby(unittest.TestCase):
             self.assertEqual(self.client.get("/api/nearby?lat=1&lon=1").status_code, 502)
 
 
+class PublicationGate(unittest.TestCase):
+    def test_route_is_disabled_without_server_opt_in_even_with_token(self):
+        # The browser flag is not authorization. The request must never reach the posting helper.
+        with patch.dict(app.config, {"INAT_POST_ENABLED": False}), patch.object(inat_api, "post_observation", return_value={}) as post:
+            response = app.test_client().post("/api/inat/observations",
+                data={"observation": json.dumps({"date": "2024-03-13", "privacy": "exact"})},
+                headers={"X-iNat-Token": TOKEN})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json()["error"], "posting_disabled")
+        post.assert_not_called()
+
+
 class Posting(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
+        # Only the mocked posting tests explicitly opt in. No real credentials or network.
+        config = patch.dict(app.config, {"INAT_POST_ENABLED": True})
+        config.start()
+        self.addCleanup(config.stop)
 
     def post(self, fields, photos=(JPEG,), token=TOKEN):
         data = {"observation": json.dumps(fields), "photos": [(io.BytesIO(p), "p.jpg") for p in photos]}
@@ -95,6 +111,24 @@ class Posting(unittest.TestCase):
             self.post({"name": "Sword fern", "scientificName": "Polystichum imbricans", "date": "2024-03-13", "privacy": "exact"}, photos=())
             sent = json.loads(next(c for c in calls if c[0].endswith("/v1/observations"))[1])["observation"]
             self.assertNotIn("taxon_id", sent, "no exact match: the name stays a guess")
+
+    def test_hidden_or_invalid_coordinates_never_reach_external_service(self):
+        cases = [
+            {"privacy": "hidden", "lat": 40, "lon": 50, "accuracy": 10},
+            {"privacy": "hidden", "accuracy": 10},
+            {"privacy": "exact", "lat": True, "lon": 50},
+            {"privacy": "exact", "lat": 91, "lon": 50},
+            {"privacy": "exact", "lat": 40},
+            {"privacy": "approximate", "lat": "40", "lon": 50},
+            {"privacy": "approximate", "lat": 40, "lon": 50, "accuracy": -1},
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra), patch.object(agent_api, "http", side_effect=fake([])) as upstream:
+                response = self.post({"name": "Example", "date": "2024-03-13",
+                                      "scientificName": "Polystichum munitum", **extra}, photos=())
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json()["error"], "bad_location")
+                upstream.assert_not_called()
 
     def test_privacy_mapping_unknown_names_and_errors(self):
         calls = []

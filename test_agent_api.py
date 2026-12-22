@@ -101,6 +101,10 @@ class AgentApi(unittest.TestCase):
                 r = self.client.post("/api/identify", data={"image": (io.BytesIO(JPEG), "p.jpg")}, content_type="multipart/form-data")
             self.assertEqual(r.get_json()["error"], "upstream")
         big = self.client.post("/api/identify", data={"image": (io.BytesIO(JPEG + b"0" * (10 * 1024 * 1024)), "p.jpg")}, content_type="multipart/form-data")
+        # Werkzeug builds large multipart requests using a temporary input file.
+        # The rejected request does not consume it; explicitly close both streams.
+        self.addCleanup(big.request.input_stream.close)
+        self.addCleanup(big.close)
         self.assertEqual(big.status_code, 413)
 
     def test_species_combines_sources_and_caches(self):
@@ -137,7 +141,10 @@ class AgentApi(unittest.TestCase):
     def test_secrets_and_server_code_are_never_served(self):
         for path in ["/server.py", "/agent_api.py", "/.env", "/.git/config", "/__pycache__/server.cpython-312.pyc", "/sub/.hidden"]:
             self.assertEqual(self.client.get(path).status_code, 404, path)
-        self.assertEqual(self.client.get("/app.js").status_code, 200)
+        # Static responses own an open file stream. Close it after the assertion,
+        # just as a WSGI server does when the response is finished.
+        with self.client.get("/app.js") as response:
+            self.assertEqual(response.status_code, 200)
 
 
 if __name__ == "__main__":

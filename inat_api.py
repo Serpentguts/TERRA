@@ -106,9 +106,22 @@ def post_observation(token, fields, photos):
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
         raise agent_api.AgentError(400, "bad_date", "The observation needs a date.")
     privacy = fields.get("privacy")
-    if privacy not in GEOPRIVACY:
+    if not isinstance(privacy, str) or privacy not in GEOPRIVACY:
         raise agent_api.AgentError(400, "bad_privacy", "Unknown privacy setting.")
     observation = {"observed_on_string": date, "geoprivacy": GEOPRIVACY[privacy], "description": str(fields.get("notes") or "")[:2000]}
+    # Reject conflicting/invalid location fields before any upstream request, including taxon lookups.
+    # A hidden observation must not transmit any coordinates or positional accuracy.
+    if any(key in fields for key in ("lat", "lon", "accuracy")):
+        lat, lon, accuracy = fields.get("lat"), fields.get("lon"), fields.get("accuracy")
+        valid_point = (type(lat) in (int, float) and type(lon) in (int, float)
+                       and -90 <= lat <= 90 and -180 <= lon <= 180)
+        valid_accuracy = ("accuracy" not in fields
+                          or (type(accuracy) in (int, float) and 1 <= accuracy < 1_000_000))
+        if privacy == "hidden" or not valid_point or not valid_accuracy:
+            raise agent_api.AgentError(400, "bad_location", "Location does not match the observation privacy or coordinate requirements.")
+        observation["latitude"], observation["longitude"] = round(float(lat), 5), round(float(lon), 5)
+        if "accuracy" in fields:
+            observation["positional_accuracy"] = int(accuracy)
     if name and name.lower() != "unknown":
         observation["species_guess"] = name
     taxon_id = fields.get("taxonId")
@@ -122,11 +135,6 @@ def post_observation(token, fields, photos):
             taxon_id = None
     if isinstance(taxon_id, int) and taxon_id > 0:
         observation["taxon_id"] = taxon_id
-    lat, lon, accuracy = fields.get("lat"), fields.get("lon"), fields.get("accuracy")
-    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and -90 <= lat <= 90 and -180 <= lon <= 180:
-        observation["latitude"], observation["longitude"] = round(float(lat), 5), round(float(lon), 5)
-        if isinstance(accuracy, (int, float)) and 0 < accuracy < 1_000_000:
-            observation["positional_accuracy"] = int(accuracy)
     if len(photos) > 4 or any(len(p) > agent_api.MAX_IMAGE or not agent_api.image_type(p) for p in photos):
         raise agent_api.AgentError(400, "bad_image", "Up to 4 JPEG or PNG photos, 8 MB each.")
     headers = {"Authorization": token}
