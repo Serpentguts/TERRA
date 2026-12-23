@@ -195,19 +195,37 @@ const TerraField = (() => {
 
   // ---------- state ----------
   let sessions = [], drafts = [], urls = new Map(), running = false, rerun = false;
+  let workerDraft = null;
   const activeSession = () => sessions.find(s => !s.ended) ?? null;
   const thumbUrl = d => { if (!urls.has(d.id) && d.thumb) urls.set(d.id, URL.createObjectURL(d.thumb)); return urls.get(d.id); };
+  let reloadSequence = 0, appliedSequence = 0;
   async function reload() {
-    try { [sessions, drafts] = await Promise.all([all("sessions"), all("drafts")]); }
-    catch { $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = []; }
+    const sequence = ++reloadSequence;
+    const pending = workerDraft;
+    try {
+      const snapshot = await Promise.all([all("sessions"), all("drafts")]);
+      // A slower read must not undo a newer render after worker completion.
+      if (sequence < appliedSequence) return;
+      [sessions, drafts] = snapshot;
+      // Both initial and retry work can commit while the read is in flight.
+      drafts = drafts.map(d => d.id === workerDraft?.id ? workerDraft :
+        d.id === pending?.id && (d.status === "queued" || d.status === "waiting") ? pending : d);
+    }
+    catch {
+      if (sequence < appliedSequence) return;
+      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [];
+    }
+    appliedSequence = sequence;
     drafts.sort((a, b) => (a.capturedAt ?? a.added).localeCompare(b.capturedAt ?? b.added));
     render();
   }
 
   // ---------- adding photos ----------
   async function addPhotos(files) {
-    const session = activeSession();
-    if (!session) return;
+    const active = activeSession();
+    if (!active) return;
+    // One selection shares the settings in effect before any file or location awaits.
+    const session = { ...active };
     const list = [...files].filter(f => /^image\//.test(f.type)).slice(0, 30);
     if (!list.length) return;
     $("field-status").textContent = `Adding ${list.length} photo${list.length === 1 ? "" : "s"}…`;
@@ -270,14 +288,23 @@ const TerraField = (() => {
       for (;;) {
         const d = drafts.find(x => x.status === "queued" || x.status === "waiting");
         if (!d) break;
+        workerDraft = d;
         d.status = "working"; render();
         try { await work(d); }
-        catch (e) { d.status = "waiting"; d.error = e.message; await put("drafts", d); await reload(); break; }
+        catch (e) {
+          d.status = "waiting"; d.error = e.message;
+          await put("drafts", d);
+          workerDraft = null;
+          await reload();
+          break;
+        }
         d.error = null;
         await put("drafts", d);
+        workerDraft = null;
         await reload();
       }
     } finally {
+      workerDraft = null;
       running = false;
       if (rerun) queueMicrotask(run);
     }
@@ -707,7 +734,16 @@ const TerraField = (() => {
     $("field-status").textContent = "Session ended. Your drafts are in the agent inbox below.";
   });
   $("field-photos").addEventListener("change", event => { addPhotos(event.target.files); event.target.value = ""; });
-  $("field-group-active").addEventListener("change", async () => { const s = activeSession(); if (s) { await put("sessions", { ...s, group: $("field-group-active").value }); await reload(); } });
+  $("field-group-active").addEventListener("change", async () => {
+    const s = activeSession();
+    if (!s) return;
+    s.group = $("field-group-active").value;
+    try {
+      await put("sessions", { ...s });
+      // Keep the inherited completion render; reload preserves the active worker.
+      await reload();
+    } catch { await reload(); $("field-status").textContent = "Couldn't save the field group."; }
+  });
   $("inbox-approve-all").addEventListener("click", async () => {
     for (const d of drafts.filter(x => x.status === "ready")) { const c = document.querySelector(`.draft-card[data-draft="${d.id}"]`); if (c) await approve(d, c); }
   });

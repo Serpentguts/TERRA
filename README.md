@@ -119,9 +119,9 @@ These Windows steps are provided for local review; automated tests here run on L
 
 On **Record**, press **Start a field session** before you head out, then **Take or add photos** as you go (it opens the phone camera). For each photo the TERRA agent works in the background:
 
-1. reads the photo's GPS and time (EXIF), or uses your device location if the photo has none (optional);
-2. for plants, asks Pl@ntNet for guesses; for other groups, looks up what's commonly seen near that spot;
-3. gathers species info (GBIF, iNaturalist, Wikipedia) and **what's seen near here**: how many iNaturalist observations within 10 km and in which months (location rounded to about 11 km before it leaves the server);
+1. reads the photo's time (EXIF); GPS capture is suppressed for Hidden sessions, and otherwise device location is optional if the photo has none;
+2. only with explicit external-analysis consent, asks Pl@ntNet for plant guesses and gathers species information (GBIF, iNaturalist, Wikipedia);
+3. only with separate nearby-location consent and an eligible non-Hidden geographic spot, looks up **what's seen near here**: iNaturalist records within 10 km and in which months (location rounded to about 11 km before it leaves the server);
 4. writes a draft with the best guess, alternatives, taxonomy, local records and a summary, clearly marked as the agent's.
 
 Drafts wait in the **Agent inbox**. For each one you can switch guesses or pick a common local species, edit the name and group, choose location privacy, add **your own notes**, then **Approve** (adds it to your journal with the photo, scientific name and the agent's write-up), **Edit in full form**, or **Delete**. **Approve all ready** handles a batch. Photos and drafts stay in the browser and survive going offline; the agent continues when you're back online.
@@ -450,3 +450,7 @@ Type `Trich` (both starter names), `Trichoc` (one), `RICH` (both substring match
 
 For a manual review, use Tab/Shift+Tab and the skip link. Type `Trich`, navigate with arrows and Enter, reopen with an arrow, dismiss with Escape, and keep an unlisted name. Check that Enter on an active suggestion does not save. Type `2024-02-29` (valid) and `2025-02-29` (invalid), then choose a calendar date and verify the text updates. Confirm local-only save/publishing notices. Submit an empty name, reload to verify persistence, preview an image then save/reload to verify it is not retained, cancel and confirm deletion, and inspect the exported JSON. Resize to a narrow mobile viewport. Review with a screen reader (not yet audited). No merge or deployment is required to review this feature branch.
 
+
+### Optional server-side foundation
+
+See [Foundation Sprint 01](docs/FOUNDATION-SPRINT-01.md) for the PostGIS setup, migration instructions, scientific review and rewards boundaries, and actual audit/test results. The existing local-only browser workflows are unchanged.

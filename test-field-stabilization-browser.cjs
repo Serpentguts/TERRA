@@ -48,7 +48,22 @@ const photo = fs.readFileSync(__dirname + '/test-fixtures/gps-sf.jpg');
     await page.selectOption('#field-privacy', 'hidden');
     await page.click('#field-start'); await page.locator('#field-active').waitFor();
     // 1. Pause the first photo encode; edit the live form while it is suspended.
-    const first = await capture(1);
+    // Hold the first EXIF read until the active group changes.
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = function() {
+        Blob.prototype.arrayBuffer = read;
+        return new Promise(resolve => { window.resumeExif = () => resolve(read.call(this)); });
+      };
+    });
+    const ingestion = capture(1);
+    await page.waitForFunction(() => !!window.resumeExif);
+    await page.selectOption('#field-group-active', 'fungus');
+    await page.evaluate(() => window.resumeExif());
+    const first = await ingestion;
+    assert.equal((await drafts()).find(d => d.id === first).group, 'plant', 'group at file selection');
+    assert.equal(await page.inputValue('#field-group-active'), 'fungus');
+    await page.selectOption('#field-group-active', 'plant');
     await card(first).locator('.draft-edit').click();
     await page.fill('#notes', 'earlier notes');
     await page.evaluate(() => {

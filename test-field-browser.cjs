@@ -20,6 +20,7 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
   try {
     const origin = 'http://127.0.0.1:8080', errors = [], outbound = [], calls = [];
     let online = true, inatBody = null, inatToken = null;
+    const offlineRefreshes = [];
     const context = await browser.newContext({ viewport: { width: 900, height: 1200 }, geolocation: { latitude: 37.8044, longitude: -122.2712 }, permissions: ['geolocation'] });
     await context.route('**/*', async route => {
       const url = route.request().url();
@@ -27,7 +28,15 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
       const u = new URL(url);
       if (!u.pathname.startsWith('/api/') || u.pathname === '/api/health') return route.continue();
       calls.push(u.pathname + u.search);
-      if (!online) return route.abort();
+      if (!online) {
+        // Reproduce a session/approval refresh while the worker owns the draft.
+        offlineRefreshes.push(await page.evaluate(async () => {
+          await TerraField.reload();
+          return { working: document.querySelectorAll('.draft-card.working').length,
+            queued: document.querySelectorAll('.draft-card.queued').length };
+        }));
+        return route.abort();
+      }
       if (u.pathname === '/api/identify') return route.fulfill({ json: { source: 'plantnet', remaining: 400, results: [
         { scientificName: 'Polystichum munitum', commonNames: ['Western sword fern'], family: 'Dryopteridaceae', score: 0.81, gbifKey: 5274864 },
         { scientificName: 'Blechnum spicant', commonNames: ['Deer fern'], family: 'Blechnaceae', score: 0.06, gbifKey: 2650863 }] } });
@@ -137,12 +146,34 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     // Offline: drafts wait, then resume when back online.
     await selectGroup('plant');
     online = false;
+    const offlineRequest = page.waitForRequest(r => r.url() === origin + '/api/identify');
     await page.setInputFiles('#field-photos', { name: 'fern2.jpg', mimeType: 'image/jpeg', buffer: SF });
+    await offlineRequest;
+    await page.waitForFunction(() => !document.querySelector('.draft-card.working'));
+    assert.equal(await page.locator('.draft-card.queued').count(), 0, 'refresh must not revert an in-flight draft to queued');
     await page.waitForFunction(() => document.querySelector('.draft-card.waiting'));
     assert.match(await page.locator('.draft-card .draft-state').textContent(), /Waiting for connection/);
+    assert.ok(offlineRefreshes.length > 0, 'in-flight refresh was exercised');
+    assert.ok(offlineRefreshes.every(state => state.working === 1 && state.queued === 0),
+      'active worker must remain working during refresh, before the request aborts');
+    // Deliver a waiting snapshot only after the retry has committed and rendered.
+    await page.evaluate(async () => {
+      const proto = IDBTransaction.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'oncomplete');
+      Object.defineProperty(proto, 'oncomplete', { ...descriptor, set(fn) {
+        if (this.mode !== 'readonly' || !this.objectStoreNames.contains('drafts'))
+          return descriptor.set.call(this, fn);
+        Object.defineProperty(proto, 'oncomplete', descriptor);
+        descriptor.set.call(this, () => { window.releaseWaiting = fn; });
+      } });
+      window.oldRefresh = TerraField.reload();
+    });
+    await page.waitForFunction(() => !!window.releaseWaiting);
     online = true;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await ready(1);
+    await page.evaluate(async () => { window.releaseWaiting(); await window.oldRefresh; });
+    assert.equal(await page.locator('.draft-card.ready').count(), 1, 'late waiting read cannot undo completion');
 
     // Note prompts: the agent asks, you answer; only your words become notes.
     card = page.locator('.draft-card').first();

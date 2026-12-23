@@ -58,6 +58,14 @@ class LocalAppChecks(unittest.TestCase):
         with self.client.get("/data/world-outline.js") as response:
             self.assertEqual(response.status_code, 200)
 
+    def test_foundation_files_are_not_public(self):
+        for path in ("/compose.yaml", "/alembic.ini", "/requirements-foundation.txt",
+                     "/.github/workflows/foundation.yml", "/migrations/env.py",
+                     "/migrations/versions/0001_foundation.py", "/terra_foundation/schema.py",
+                     "/SPRINT-01-CLOSURE.md", "/docs/FOUNDATION-SPRINT-01.md"):
+            with self.subTest(path=path), self.client.get(path) as response:
+                self.assertEqual(response.status_code, 404)
+
     def test_private_backups_and_symlinks_are_not_served(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -104,11 +112,11 @@ class LocalAppChecks(unittest.TestCase):
         run.assert_called_once_with(host="127.0.0.1", port=8091)
 
     def test_manifest_and_markup(self):
-        manifest = json.loads(Path("ditto.json").read_text())
+        manifest = json.loads(Path("ditto.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["entrypoint"], "index.html")
         self.assertIn("Field Summary", manifest["description"])
         parser = Markup()
-        parser.feed(Path("index.html").read_text())
+        parser.feed(Path("index.html").read_text(encoding="utf-8"))
         self.assertEqual(len(parser.ids), len(set(parser.ids)), "Duplicate HTML IDs")
         self.assertTrue(set(parser.labels).issubset(parser.ids), "Orphaned labels")
         for required in ["observation-form", "identification-form", "import-preview", "project-form", "project-report", "project-error"]:
