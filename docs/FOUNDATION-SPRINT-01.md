@@ -55,7 +55,7 @@ $env:PYTHONUTF8 = '0'
 node --test (Get-ChildItem test-*.cjs -Exclude '*browser*').Name
 ```
 
-Run each check independently and inspect its exit status. Live tests use synthetic rows and roll back. PostgreSQL sequences can advance. Use a dedicated development database. Without the opt-in flag the two live tests skip. Playwright is required even for the non-browser command because Node loads the shared screen helper.
+Run each check independently and inspect its exit status. Live tests use synthetic rows and roll back. PostgreSQL sequences can advance. Use a dedicated development database. Without the opt-in flag the five live tests skip. See [Sprint 01.7 migration safety](SPRINT-01-7-MIGRATION-SAFETY.md) for the temporary schema fixtures and Windows results. Playwright is required even for the non-browser command because Node loads the shared screen helper.
 
 In a separate terminal run `.\.venv\Scripts\python.exe server.py` on loopback port 8080. Open [TERRA](http://localhost:8080/) and keep the existing browser profile and origin for your own journal. Chromium tests use isolated contexts. Run the following in the first terminal.
 
