@@ -156,9 +156,24 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     assert.ok(offlineRefreshes.length > 0, 'in-flight refresh was exercised');
     assert.ok(offlineRefreshes.every(state => state.working === 1 && state.queued === 0),
       'active worker must remain working during refresh, before the request aborts');
+    // Deliver a waiting snapshot only after the retry has committed and rendered.
+    await page.evaluate(async () => {
+      const proto = IDBTransaction.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'oncomplete');
+      Object.defineProperty(proto, 'oncomplete', { ...descriptor, set(fn) {
+        if (this.mode !== 'readonly' || !this.objectStoreNames.contains('drafts'))
+          return descriptor.set.call(this, fn);
+        Object.defineProperty(proto, 'oncomplete', descriptor);
+        descriptor.set.call(this, () => { window.releaseWaiting = fn; });
+      } });
+      window.oldRefresh = TerraField.reload();
+    });
+    await page.waitForFunction(() => !!window.releaseWaiting);
     online = true;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await ready(1);
+    await page.evaluate(async () => { window.releaseWaiting(); await window.oldRefresh; });
+    assert.equal(await page.locator('.draft-card.ready').count(), 1, 'late waiting read cannot undo completion');
 
     // Note prompts: the agent asks, you answer; only your words become notes.
     card = page.locator('.draft-card').first();

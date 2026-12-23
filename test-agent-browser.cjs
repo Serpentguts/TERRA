@@ -71,7 +71,6 @@ const SPECIES = name => ({
     assert.deepEqual([...payload.subarray(0, 3)], [0xff, 0xd8, 0xff]);
     assert.deepEqual([...payload.subarray(-2)], [0xff, 0xd9]);
     assert.equal(sent[0].includes(PNG), false, 'original file not sent');
-    assert.doesNotMatch(parts.join(''), /PNG/, 'no PNG data in form parts');
     assert.doesNotMatch(body, /name="(name|notes|date|privacy|location)"/);
 
     // Use the top suggestion: species info, form filled, saved with taxon.

@@ -198,24 +198,34 @@ const TerraField = (() => {
   let workerDraft = null;
   const activeSession = () => sessions.find(s => !s.ended) ?? null;
   const thumbUrl = d => { if (!urls.has(d.id) && d.thumb) urls.set(d.id, URL.createObjectURL(d.thumb)); return urls.get(d.id); };
+  let reloadSequence = 0, appliedSequence = 0;
   async function reload() {
-    // IndexedDB still holds "queued" until the worker commits its result.
-    // Keep its live object even when the write completes during this read.
+    const sequence = ++reloadSequence;
     const pending = workerDraft;
     try {
-      [sessions, drafts] = await Promise.all([all("sessions"), all("drafts")]);
+      const snapshot = await Promise.all([all("sessions"), all("drafts")]);
+      // A slower read must not undo a newer render after worker completion.
+      if (sequence < appliedSequence) return;
+      [sessions, drafts] = snapshot;
+      // Both initial and retry work can commit while the read is in flight.
       drafts = drafts.map(d => d.id === workerDraft?.id ? workerDraft :
-        d.id === pending?.id && d.status === "queued" ? pending : d);
+        d.id === pending?.id && (d.status === "queued" || d.status === "waiting") ? pending : d);
     }
-    catch { $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = []; }
+    catch {
+      if (sequence < appliedSequence) return;
+      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [];
+    }
+    appliedSequence = sequence;
     drafts.sort((a, b) => (a.capturedAt ?? a.added).localeCompare(b.capturedAt ?? b.added));
     render();
   }
 
   // ---------- adding photos ----------
   async function addPhotos(files) {
-    const session = activeSession();
-    if (!session) return;
+    const active = activeSession();
+    if (!active) return;
+    // One selection shares the settings in effect before any file or location awaits.
+    const session = { ...active };
     const list = [...files].filter(f => /^image\//.test(f.type)).slice(0, 30);
     if (!list.length) return;
     $("field-status").textContent = `Adding ${list.length} photo${list.length === 1 ? "" : "s"}…`;
