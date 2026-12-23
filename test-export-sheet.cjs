@@ -5,6 +5,20 @@ const X = require('./xlsx-writer.js');
 const E = require('./export-sheet.js');
 const D = require('./local-data.js');
 
+test('generalization stays in bounds at the poles and antimeridian', () => {
+  for (const [x,y] of [[180,90],[-180,-90],[180,-90],[-180,90]]) {
+    const p = E.place({privacy:'exact',location:{version:1,space:D.GEO,kind:'point',x,y}});
+    assert.ok(p.box.x1 >= -180 && p.box.x2 <= 180 && p.box.y1 >= -90 && p.box.y2 <= 90);
+    assert.ok(p.box.x1 <= x && x <= p.box.x2 && p.box.y1 <= y && y <= p.box.y2);
+  }
+});
+test('manual identifications have no fabricated GBIF match', () => {
+  const {terms,rows} = E.occurrences([{name:'Fern',type:'plant',privacy:'hidden',taxon:{scientificName:'Fern',source:'manual'}}]);
+  const note = rows[0][terms.findIndex(t => t.term === 'identificationRemarks')];
+  assert.doesNotMatch(note,/GBIF/);
+  assert.match(note,/manual/i);
+});
+
 // Read a stored (uncompressed) zip back into { name: text }, checking every CRC.
 function unzip(bytes) {
   const buf = Buffer.from(bytes), out = {};

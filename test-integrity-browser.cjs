@@ -111,3 +111,16 @@ test('recover from repeated quota failures without losing unsaved edits', async 
   await a.waitForSelector('.draft-card.ready');
   assert.equal(await a.inputValue('.draft-notes'),'local text');
 });
+
+test('private picker never inherits public map tile consent', async t => {
+  const { a, capture, tiles } = await setup(t);
+  await capture();
+  await a.waitForLoadState('networkidle');
+  tiles.length = 0;
+  await a.click('.draft-edit');
+  await a.waitForLoadState('networkidle');
+  assert.deepEqual(tiles, []);
+  await a.click('#observation-map [data-base="streets"]');
+  await a.waitForLoadState('networkidle');
+  assert.ok(tiles.some(url => url.startsWith('https://tile.openstreetmap.org/')));
+});

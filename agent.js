@@ -146,7 +146,7 @@ const TerraAgent = (() => {
     chosen = {
       name: display,
       taxon: Object.fromEntries(Object.entries({
-        scientificName: scientific.slice(0, 200), source: pick.source,
+        scientificName: scientific.slice(0, 200), source: pick.source === "gbif" && !gbif.key ? "manual" : pick.source,
         gbifKey: Number.isInteger(gbif.key) && gbif.key > 0 ? gbif.key : Number.isInteger(pick.gbifKey) && pick.gbifKey > 0 ? pick.gbifKey : undefined,
         score: typeof pick.score === "number" && pick.score >= 0 && pick.score <= 1 ? pick.score : undefined,
         rank: typeof gbif.rank === "string" ? gbif.rank.toLowerCase().slice(0, 30) : undefined,

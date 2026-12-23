@@ -31,8 +31,9 @@ const TerraSheetExport = (() => {
     if (l.kind === "point" && exact) return { shown: "Exact", lat: l.y, lon: l.x, uncertainty: 10 };
     let box;
     if (l.kind === "point") {
-      const snap = v => Math.floor(v / cell) * cell;
-      box = { x1: round(snap(l.x), 4), y1: round(snap(l.y), 4), x2: round(snap(l.x) + cell, 4), y2: round(snap(l.y) + cell, 4) };
+      const snap = (v, max) => Math.max(-max, Math.min(max - cell, Math.floor(v / cell) * cell));
+      const x = snap(l.x, 180), y = snap(l.y, 90);
+      box = { x1: round(x, 4), y1: round(y, 4), x2: round(x + cell, 4), y2: round(y + cell, 4) };
     } else box = { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2 };
     return {
       shown: l.kind === "point" ? "Generalized (exact not included)" : "Approximate area", box,
@@ -63,7 +64,7 @@ const TerraSheetExport = (() => {
     const rows = records.map(r => {
       const p = place(r, geoOpts), ranks = DWC_RANKS[r.type] ?? {}, photos = photoCounts.get(r.id) ?? 0, name = unknown(r.name) ? "" : r.name.trim();
       const t = r.taxon;
-      const remark = t ? `${t.source === "plantnet" ? "Suggested by Pl@ntNet photo ID" : t.source === "inat" ? "Suggested by iNaturalist photo ID" : "Name matched with GBIF"}${typeof t.score === "number" ? ` (${Math.round(t.score * 100)}% confidence)` : ""} and chosen by the observer; not verified.` : "";
+      const remark = t ? `${t.source === "plantnet" ? "Suggested by Pl@ntNet photo ID" : t.source === "inat" ? "Suggested by iNaturalist photo ID" : t.source === "gbif" && t.gbifKey ? "Name matched with GBIF" : "Entered manually"}${typeof t.score === "number" ? ` (${Math.round(t.score * 100)}% confidence)` : ""} and chosen by the observer; not verified.` : "";
       return [r.id, "HumanObservation", "present", r.date, name, name, t?.scientificName ?? "", t?.rank ?? "", t?.gbifKey ? `https://www.gbif.org/species/${t.gbifKey}` : "",
         t?.kingdom ?? ranks.kingdom ?? "", ranks.phylum ?? "", t?.class ?? ranks.class ?? "", t?.family ?? "", remark,
         r.notes, p.lat ?? "", p.lon ?? "", p.lat === undefined ? "" : "WGS84", p.lat === undefined ? "" : p.uncertainty,

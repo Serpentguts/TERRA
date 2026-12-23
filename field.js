@@ -52,7 +52,7 @@ const TerraField = (() => {
     const pick = d.guesses?.[d.chosen ?? 0], sp = d.species, near = d.nearby;
     const common = pick?.commonName || sp?.inat?.commonName, sci = sp?.gbif?.canonicalName || pick?.scientificName;
     if (pick) {
-      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : pick.source === "inat" ? "iNaturalist" : "GBIF");
+      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : pick.source === "inat" ? "iNaturalist" : pick.source === "gbif" && pick.gbifKey ? "GBIF" : "Observer");
       lines.push(`Best guess: ${common ? `${common} (${sci})` : sci}${typeof pick.score === "number" ? `, ${pct(pick.score)} match from Pl@ntNet` : ""}.`);
       const others = (d.guesses ?? []).filter((_, i) => i !== (d.chosen ?? 0)).slice(0, 2);
       if (others.length) lines.push(`Also possible: ${others.map(o => `${o.commonName || o.scientificName}${typeof o.score === "number" ? ` (${pct(o.score)})` : ""}`).join(", ")}.`);
@@ -93,7 +93,7 @@ const TerraField = (() => {
     const record = { id, type: group, name: chosenName.slice(0, 120), notes: (notes ?? "").trim().slice(0, 2000), date, privacy: effectivePrivacy, location };
     const sci = g?.canonicalName || pick?.scientificName;
     if (sci && d.nameFromAgent === chosenName) {
-      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : pick?.source === "inat" && !g ? "inat" : "gbif",
+      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : pick?.source === "inat" ? "inat" : g?.key ? "gbif" : "manual",
         gbifKey: Number.isInteger(g?.key) && g.key > 0 ? g.key : Number.isInteger(pick?.gbifKey) && pick.gbifKey > 0 ? pick.gbifKey : undefined,
         score: typeof pick?.score === "number" && pick.score >= 0 && pick.score <= 1 ? pick.score : undefined,
         rank: typeof g?.rank === "string" ? g.rank.toLowerCase().slice(0, 30) : undefined, family: (g?.family || pick?.family || "").slice(0, 60) || undefined,

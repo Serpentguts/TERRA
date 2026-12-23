@@ -10,10 +10,11 @@ const TerraMaps = (() => {
   let lastView = null; // Pickers open where you last picked, for this visit only.
 
   function create(host, mode) {
+    let basemap = null;
     let value = null, first = null, map = null, shape = null, cornerMarker = null;
     const note = document.createElement("p");
     note.className = "picker-note";
-    note.textContent = "Tap the map to drop a pin (Exact), or tap two opposite corners to mark an area (Approximate / Hidden / project sites). Zoom in for accuracy. You can also type coordinates below.";
+    note.textContent = "Tap the map to drop a pin (Exact), or tap two opposite corners to mark an area (Approximate / Hidden / project sites). Zoom in for accuracy. You can also type coordinates below. Outline stays offline. Choosing Streets or Terrain shares this map area with OpenStreetMap or OpenTopoMap.";
     const view = document.createElement("div");
     view.className = "picker-map";
     view.setAttribute("role", "application");
@@ -109,7 +110,7 @@ const TerraMaps = (() => {
       if (value) drawShape();
       if (value) map.fitBounds(value.kind === "point" ? L.latLng(value.y, value.x).toBounds(2000) : [[value.y1, value.x1], [value.y2, value.x2]], { maxZoom: 13 });
       else if (lastView) map.setView(lastView.center, lastView.zoom); else map.setView([25, -40], 2);
-      if (typeof TerraBasemap !== "undefined") TerraBasemap.attach(map, { onNote: text => { mapNote.textContent = text; } });
+      if (typeof TerraBasemap !== "undefined") basemap = TerraBasemap.attach(map, { privatePicker: true, onNote: text => { mapNote.textContent = text; } });
       map.on("moveend", () => { lastView = { center: map.getCenter(), zoom: map.getZoom() }; });
       map.on("click", event => {
         const { lat, lng } = event.latlng.wrap();
@@ -128,7 +129,9 @@ const TerraMaps = (() => {
     new ResizeObserver(() => { if (!map) build(); else map.invalidateSize(); }).observe(view);
     draw();
     return {
-      set, select, clear: () => set(null),
+      set(next) { basemap?.use("outline", false); set(next); },
+      select,
+      clear() { basemap?.use("outline", false); set(null); },
       read() {
         if (!value) return null;
         if (mode() === "hidden") return { version: 1, space: TerraData.GEO, kind: "withheld" };
@@ -150,6 +153,7 @@ const TerraMaps = (() => {
   sites.addEventListener("change", () => {
     try {
       const p = FieldSummary.parse(localStorage.getItem(FieldSummary.KEY)).find(p => p.id === sites.value);
+      observation.clear();
       if (p?.boundary && privacy.value !== "exact") { const b = p.boundary; observation.select(b.x1, b.y1, b.x2, b.y2); }
       else observation.clear();
     } catch { observation.clear(); }
