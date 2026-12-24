@@ -319,6 +319,7 @@ const { chromium } = require('playwright');
     assert.equal(await page.locator('#identify-context-fields').isVisible(), false);
     await page.evaluate(() => TerraMaps.observation.select(20, 20));
     await page.click('#save-button');
+    await page.waitForFunction(() => !document.querySelector('#observation-form').hasAttribute('aria-busy'));
     const records = await page.evaluate(() => JSON.parse(localStorage.getItem('terra.observations.v1')));
     assert.equal(records.length, 1);
     assert.deepEqual(Object.keys(records[0]).sort(), ['date', 'id', 'location', 'name', 'notes', 'privacy', 'type']);

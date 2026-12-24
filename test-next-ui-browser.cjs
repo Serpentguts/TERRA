@@ -61,6 +61,7 @@ const { chromium } = require('playwright');
     await page.selectOption('#privacy', 'exact');
     await page.evaluate(() => TerraMaps.observation.select(20, 20));
     await page.click('#save-button');
+    await page.waitForFunction(() => !document.querySelector('#observation-form').hasAttribute('aria-busy'));
     assert.equal(JSON.parse(await state(J))[0].type, 'fungus');
     assert.equal((await rewards()).grants.length, 1);
     assert.match(await page.locator('#profile-observations').textContent(), /First local entry/);
