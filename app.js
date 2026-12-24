@@ -574,8 +574,10 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
         showError(formError, "The existing journal record differs or storage is unavailable. The original field draft remains in the inbox.");
         return;
       }
+      let staged;
       try {
-        fieldPhotoCount = await TerraField.stageField(observation, photoFiles);
+        staged = await TerraField.stageField(observation, photoFiles);
+        fieldPhotoCount = 1;
         if (fieldPhotoCount !== Math.min(photoFiles.length, TerraPhotos.MAX_PER_OBSERVATION)) throw Error("Missing photo");
       } catch {
         showError(formError, "Photo couldn't be stored. The original field draft and its photo are kept. Retry Save.");
@@ -587,7 +589,9 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
         showError(formError, "The field edit changed during photo storage. Your latest form edits and original draft are kept. Review and press Save again.");
         return;
       }
-      if (!TerraJournal.saveField(observation)) {
+      if (!await TerraField.commitField(staged, observation, () =>
+        TerraField.editingId() === fieldDraftId && previewFile === photoFiles[0] &&
+        fieldFormSnapshot() === fieldSnapshot).catch(() => false)) {
         showError(formError, "Journal save failed. The original field draft and photo are kept. Retry Save.");
         return;
       }
