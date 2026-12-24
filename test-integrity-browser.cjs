@@ -430,3 +430,235 @@ for (const fault of ['lost response','journal quota']) test('no duplicate creati
   assert.equal(calls,1);
   assert.equal((await journal(a))[0].inat?.id, fault === 'journal quota' ? 44 : undefined);
 });
+
+async function approveOnce(page) {
+  await page.click('.draft-approve');
+  await page.waitForSelector('.draft-card', { state: 'detached', timeout: 6000 });
+  const rows = await journal(page);
+  assert.equal(rows.length, 1);
+  assert.equal(await page.evaluate(async id => (await TerraPhotos.forObservation(id)).length, rows[0].id), 1);
+  return rows[0];
+}
+
+for (const selector of ['.draft-notes', '.draft-name']) test('focused conflict requires resolution ' + selector, async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  await a.fill(selector, 'original');
+  await settle(a);
+  const b = await tab();
+  await b.focus(selector);
+  await a.fill(selector, 'newer');
+  await settle(a);
+  await a.selectOption('.draft-privacy', 'hidden');
+  await settle(a);
+  await b.bringToFront();
+  await b.focus(selector);
+  await b.evaluate(() => TerraField.reload());
+  assert.equal(await b.inputValue(selector), 'original');
+  assert.equal(await b.isDisabled('.draft-approve'), true);
+  assert.equal(await b.isDisabled('.draft-edit'), true);
+  await b.evaluate(() => document.querySelector('#inbox-approve-all').click());
+  assert.deepEqual(await journal(b), []);
+  assert.equal((await drafts(b))[0][0], 'hidden');
+  b.once('dialog', d => d.accept());
+  await b.click('.draft-retry');
+  await b.waitForSelector('.draft-retry', { state: 'detached' });
+  assert.equal(await b.inputValue(selector), 'newer');
+  assert.equal(await b.inputValue('.draft-privacy'), 'hidden');
+  const row = await approveOnce(b);
+  assert.equal(row[selector === '.draft-name' ? 'name' : 'notes'], 'newer');
+  assert.equal(row.privacy, 'hidden');
+});
+
+async function pauseEvidence(page) {
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function(cb, ...args) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      encode.call(this, blob => { window.releasePhoto = () => cb(blob); }, ...args);
+    };
+  });
+  await page.click('.draft-approve');
+  await page.waitForFunction(() => !!window.releasePhoto);
+}
+
+test('overlapping approvals commit one unchanged record and photo', async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  const b = await tab();
+  await b.waitForSelector('.draft-card.ready');
+  await pauseEvidence(a);
+  await b.click('.draft-approve');
+  await b.locator('.draft-status').filter({ hasText: 'busy' }).waitFor();
+  assert.deepEqual(await journal(a), []);
+  await a.evaluate(() => window.releasePhoto());
+  await a.waitForSelector('.draft-card', { state: 'detached' });
+  await b.click('.draft-approve');
+  await b.waitForSelector('.draft-card', { state: 'detached' });
+  const rows = await journal(b);
+  assert.equal(rows.length, 1);
+  assert.equal(await b.evaluate(async id => (await TerraPhotos.forObservation(id)).length, rows[0].id), 1);
+});
+
+test('revision change during evidence encoding blocks approval even for identical text', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await pauseEvidence(a);
+  // Simulate a writer outside Web Locks that changes and restores the same content.
+  await advanceRevision(a);
+  await a.evaluate(() => window.releasePhoto());
+  await a.locator('.draft-status').filter({ hasText: 'kept' }).waitFor();
+  assert.deepEqual(await journal(a), []);
+  assert.equal((await drafts(a)).length, 1);
+  await a.evaluate(() => TerraField.reload());
+  await approveOnce(a);
+});
+
+test('approval waits for successful note persistence after quota recovery', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await a.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(...args) {
+      if (this.name === 'drafts') {
+        IDBObjectStore.prototype.put = put;
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    };
+  });
+  await a.fill('.draft-notes', 'recover me');
+  await settle(a);
+  assert.equal(await a.isDisabled('.draft-approve'), true);
+  assert.deepEqual(await journal(a), []);
+  await a.click('.draft-retry');
+  await a.waitForSelector('.draft-retry', { state: 'detached' });
+  assert.equal((await settle(a))[0][1], 'recover me');
+  assert.equal((await approveOnce(a)).notes, 'recover me');
+});
+
+test('a newer privacy revision blocks stale approval without a refresh', async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  const b = await tab();
+  await b.waitForSelector('.draft-card.ready');
+  await a.selectOption('.draft-privacy', 'hidden');
+  await settle(a);
+  await b.click('.draft-approve');
+  await b.waitForSelector('.draft-retry');
+  assert.equal(await b.isEnabled('.draft-retry'), true);
+  assert.equal(await b.isDisabled('.draft-approve'), true);
+  assert.deepEqual(await journal(b), []);
+  assert.equal((await drafts(b))[0][0], 'hidden');
+  b.once('dialog', d => d.accept());
+  await b.click('.draft-retry');
+  await b.waitForSelector('.draft-retry', { state: 'detached' });
+  assert.equal((await approveOnce(b)).privacy, 'hidden');
+});
+
+test('cleanup cannot consume a newer revision with identical content', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await a.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function(...args) {
+      if (this.name === 'drafts') {
+        IDBObjectStore.prototype.delete = remove;
+        throw Error('interrupted cleanup');
+      }
+      return remove.apply(this, args);
+    };
+  });
+  await a.click('.draft-approve');
+  await a.locator('.draft-status').filter({ hasText: 'cleanup failed' }).waitFor();
+  const [saved] = await journal(a);
+  assert.ok(saved.id);
+  await advanceRevision(a);
+  assert.equal(await a.evaluate(id => TerraField.finishSavedDraft(id).then(() => true, () => false), saved.id), false);
+  assert.equal((await drafts(a)).length, 1);
+  assert.deepEqual(await journal(a), [saved]);
+});
+
+async function advanceRevision(a) {
+  await a.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('terra-field');
+    req.onsuccess = () => {
+      const db = req.result, tx = db.transaction('drafts', 'readwrite');
+      const store = tx.objectStore('drafts'), read = store.getAll();
+      read.onsuccess = () => {
+        const d = read.result[0];
+        store.put({ ...d, revision: (d.revision ?? 0) + 2 });
+      };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }));
+}
+
+test('unchanged inbox refresh during encoding permits approval', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await a.fill('.draft-notes', 'unchanged');
+  await settle(a);
+  await pauseEvidence(a);
+  await a.evaluate(async () => {
+    const card = document.querySelector('.draft-card');
+    await TerraField.reload();
+    if (card.isConnected) throw Error('Expected a replacement card');
+    window.releasePhoto();
+  });
+  await a.waitForFunction(() => !document.querySelector('.draft-card') ||
+    document.querySelector('.draft-approve')?.disabled === false);
+  const rows = await journal(a);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].notes, 'unchanged');
+  assert.deepEqual(await drafts(a), []);
+  assert.equal(await a.evaluate(async id => (await TerraPhotos.forObservation(id)).length, rows[0].id), 1);
+});
+
+test('stale approval cannot clean a newer receipt but its current owner can', async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  const b = await tab();
+  await b.waitForSelector('.draft-card.ready');
+  await a.fill('.draft-notes', 'newest');
+  await settle(a);
+  await a.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function(...args) {
+      if (this.name === 'drafts') {
+        IDBObjectStore.prototype.delete = remove;
+        throw Error('interrupted cleanup');
+      }
+      return remove.apply(this, args);
+    };
+  });
+  await a.click('.draft-approve');
+  await a.locator('.draft-status').filter({ hasText: 'cleanup failed' }).waitFor();
+  const saved = await journal(a);
+  assert.equal(saved[0].notes, 'newest');
+  assert.equal(await b.inputValue('.draft-notes'), '');
+  await b.click('.draft-approve');
+  await b.waitForFunction(() => !document.querySelector('.draft-card') ||
+    !!document.querySelector('.draft-status')?.textContent);
+  assert.equal((await drafts(b)).length, 1);
+  assert.match(await b.textContent('.draft-status'), /changed/i);
+  assert.deepEqual(await journal(b), saved);
+  assert.deepEqual(await approveOnce(a), saved[0]);
+  assert.deepEqual(await drafts(a), []);
+});
+
+test('changed replacement card cannot commit the old approval snapshot', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await pauseEvidence(a);
+  await a.evaluate(async () => {
+    await TerraField.reload();
+    document.querySelector('.draft-notes').value = 'different';
+    window.releasePhoto();
+  });
+  await a.locator('.draft-status').filter({ hasText: 'changed during photo storage' }).waitFor();
+  assert.deepEqual(await journal(a), []);
+  assert.equal((await drafts(a)).length, 1);
+  assert.equal(await a.inputValue('.draft-notes'), 'different');
+});

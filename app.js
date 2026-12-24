@@ -560,7 +560,7 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
     if (!storageReady) return;
     const fingerprintOf = ({ id, ...fields }) => JSON.stringify(fields);
     const fingerprint = fingerprintOf(observation);
-    let fieldPhotoCount = 0;
+    let fieldPhotoCount = 0, stagedField;
     const photoFiles = document.querySelector("#save-photos").checked
       ? [...(previewUrl && previewFile ? [previewFile] : []), ...discoveryImages.map(image => image.file).filter(Boolean)]
       : [];
@@ -575,7 +575,8 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
         return;
       }
       try {
-        fieldPhotoCount = await TerraField.stageField(observation, photoFiles);
+        stagedField = await TerraField.stageField(observation, photoFiles);
+        fieldPhotoCount = 1;
         if (fieldPhotoCount !== Math.min(photoFiles.length, TerraPhotos.MAX_PER_OBSERVATION)) throw Error("Missing photo");
       } catch {
         showError(formError, "Photo couldn't be stored. The original field draft and its photo are kept. Retry Save.");
@@ -587,7 +588,9 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
         showError(formError, "The field edit changed during photo storage. Your latest form edits and original draft are kept. Review and press Save again.");
         return;
       }
-      if (!TerraJournal.saveField(observation)) {
+      if (!await TerraField.commitField(stagedField, observation, () =>
+        TerraField.editingId() === fieldDraftId && previewFile === photoFiles[0] &&
+        fieldFormSnapshot() === fieldSnapshot).catch(() => false)) {
         showError(formError, "Journal save failed. The original field draft and photo are kept. Retry Save.");
         return;
       }
@@ -658,7 +661,7 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
     if (fieldDraftId) {
       TerraField.cancelEdit(true);
       try {
-        await TerraField.finishSavedDraft(fieldDraftId);
+        await TerraField.finishSavedDraft(fieldDraftId, stagedField);
         document.querySelector("#field-status").textContent = "Record and photo saved; inbox cleanup complete.";
       }
       catch { document.querySelector("#field-status").textContent = "Record and photo saved, but draft cleanup failed. Finish saved draft cleanup in the inbox."; await TerraField.reload(); }
