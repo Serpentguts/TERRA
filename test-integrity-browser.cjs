@@ -196,6 +196,34 @@ test('project quota interruption leaves durable photos even after reload', async
   assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(r => r.length), records[0].id),1);
 });
 
+test('unchanged project retry reuses the saved record after receipt consumption', async t => {
+  const { a } = await setup(t);
+  await a.evaluate(() => TerraScreens.reveal(document.querySelector('#project-title')));
+  await a.fill('#project-title','Example');
+  await a.click('#project-save');
+  const id = await a.evaluate(() => {
+    TerraScreens.reveal(document.querySelector('#name'));
+    const set = Storage.prototype.setItem;
+    window.restoreProjectStorage = () => { Storage.prototype.setItem = set; };
+    Storage.prototype.setItem = function(key,value) {
+      if (key === 'terra.projects.v1') throw Error('quota');
+      return set.call(this,key,value);
+    };
+    return JSON.parse(localStorage.getItem('terra.projects.v1')).projects[0].id;
+  });
+  await a.selectOption('#discovery-project',id);
+  await prepare(a);
+  await a.click('#add-project-button');
+  await a.locator('#form-error').filter({hasText:'project add failed'}).waitFor();
+  const [record] = await journal(a);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(rows => rows.length === 1 && !rows[0].pending), record.id), true);
+  await a.evaluate(() => window.restoreProjectStorage());
+  await a.click('#add-project-button');
+  await a.waitForFunction(() => document.querySelector('#status').textContent.includes('Added to the selected TERRA project'));
+  assert.deepEqual(await journal(a), [record]);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(rows => rows.length), record.id), 1);
+});
+
 test('ordinary save fails closed on photo storage failure, retries once', async t => {
   const { a } = await setup(t);
   await prepare(a);
@@ -247,6 +275,97 @@ test('a journal interruption can recover staged evidence after reopening', async
   assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(p => p.length),records[0].id),1);
   await a.reload();
   assert.equal((await journal(a)).length,1);
+});
+
+test('consumed recovery receipt cannot resurrect an expired record from another tab', async t => {
+  const { a, tab } = await setup(t);
+  const record = {id:'stale-recovery',name:'Fern',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'};
+  await a.evaluate(async ({bytes, record}) => {
+    const file = new File([new Uint8Array(bytes)], 'p.jpg', {type:'image/jpeg'});
+    await TerraPhotos.save(record.id, [file], null, record);
+  }, {bytes:[...photo.buffer], record});
+  await a.reload();
+  const b = await tab();
+  for (const p of [a,b]) {
+    await p.evaluate(() => TerraScreens.reveal(document.querySelector('#observation-list')));
+    await p.locator('.recover-observation[data-id="stale-recovery"]').waitFor();
+  }
+  await a.click('.recover-observation[data-id="stale-recovery"]');
+  await a.waitForFunction(async id => (await TerraPhotos.forObservation(id)).length === 1 &&
+    !(await TerraPhotos.forObservation(id))[0].pending, record.id);
+  assert.equal((await journal(a)).filter(r => r.id === record.id).length, 1);
+  // Simulate expired Trash and an unavailable evidence-cleanup transaction.
+  // Only synthetic test data is changed in this isolated browser context.
+  await a.evaluate(id => {
+    const key = 'terra.observations.v1';
+    const existing = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify(existing.map(r => r.id === id ?
+      {...r, deletedAt: '2020-01-01T00:00:00.000Z'} : r)));
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function(...args) {
+      if (this.name === 'photos') { this.transaction.abort(); return; }
+      return remove.apply(this, args);
+    };
+    TerraJournal.add({id:'unrelated',name:'Oak',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'});
+  }, record.id);
+  await a.waitForFunction(() => document.querySelector('#status').textContent.includes('expired photos could not'));
+  await a.waitForFunction(id => !TerraJournal.fieldRecord(id), record.id);
+  await a.waitForFunction(id => TerraPhotos.forObservation(id).then(rows => rows.length === 1), record.id);
+  // The stale second tab has neither authorization nor a live receipt.
+  await b.click('.recover-observation[data-id="stale-recovery"]');
+  await b.waitForFunction(() => /recovered|could not recover/i.test(document.querySelector('#status').textContent));
+  assert.equal((await journal(b)).some(r => r.id === record.id), false, 'consumed receipt must not resurrect the observation');
+  assert.equal((await journal(b)).length, 1);
+});
+
+test('two recovery tabs can consume a receipt only once', async t => {
+  const { a, tab } = await setup(t);
+  const record = {id:'concurrent-recovery',name:'Fern',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'};
+  await a.evaluate(async ({bytes, record}) => {
+    const file = new File([new Uint8Array(bytes)], 'p.jpg', {type:'image/jpeg'});
+    await TerraPhotos.save(record.id, [file], null, record);
+  }, {bytes:[...photo.buffer], record});
+  await a.reload();
+  const b = await tab();
+  for (const p of [a,b]) {
+    await p.evaluate(() => TerraScreens.reveal(document.querySelector('#observation-list')));
+    await p.locator('.recover-observation').waitFor();
+  }
+  await Promise.all([a,b].map(p => p.click('.recover-observation')));
+  await Promise.all([a,b].map(p => p.waitForFunction(() => /recovered|could not recover/i.test(document.querySelector('#status').textContent))));
+  const results = await Promise.all([a,b].map(p => p.textContent('#status')));
+  assert.equal(results.filter(r => r.includes('photos recovered')).length, 1);
+  assert.equal(results.filter(r => r.includes('Could not recover')).length, 1);
+  assert.equal((await journal(a)).length, 1);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(rows => rows[0].pending === undefined), record.id), true);
+});
+
+test('recovery rejects a receipt whose photo count changed after display', async t => {
+  const { a } = await setup(t);
+  const record = {id:'changed-receipt',name:'Fern',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'};
+  await a.evaluate(async ({bytes, record}) => {
+    const file = new File([new Uint8Array(bytes)], 'p.jpg', {type:'image/jpeg'});
+    await TerraPhotos.save(record.id, [file], null, record);
+  }, {bytes:[...photo.buffer], record});
+  await a.reload();
+  await a.evaluate(() => TerraScreens.reveal(document.querySelector('#observation-list')));
+  await a.locator('.recover-observation').waitFor();
+  await a.evaluate(id => new Promise((resolve,reject) => {
+    const req = indexedDB.open('terra-photos');
+    req.onsuccess = () => {
+      const db = req.result, tx = db.transaction('photos','readwrite'), store = tx.objectStore('photos');
+      const read = store.get(id + ':0');
+      read.onsuccess = () => { const row = read.result; row.pending.count = 2; store.put(row); };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+    req.onerror = () => reject(req.error);
+  }), record.id);
+  await a.click('.recover-observation');
+  await a.waitForFunction(() => /recovered|could not recover/i.test(document.querySelector('#status').textContent));
+  assert.deepEqual(await journal(a), []);
+  assert.match(await a.textContent('#status'), /could not recover/i);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(rows => rows[0].pending.count), record.id), 2);
 });
 
 test('partial publication resumes attachments across reload and repeated retries', async t => {

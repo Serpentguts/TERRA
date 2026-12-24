@@ -606,31 +606,26 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
             await TerraPhotos.save(observation.id, photoFiles, null, observation);
             pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
           }
-          await checkEvidence(observation, photoFiles.length);
+          await commitPhotoRecord(observation, photoFiles.length, { unchanged });
         } catch {
-          showError(formError, "Could not save all photos. Keep your originals and retry. Your form is still here.");
-          return;
-        }
-        if (!unchanged()) {
-          showError(formError, "Your form changed while saving. Check Journal for the earlier photo draft. Your newer edits are kept.");
+          showError(formError, "Could not confirm the record and photos were saved. Keep your originals and retry. Your form is still here; check Journal for unfinished saves.");
           showPendingSaves();
           return;
         }
-        // Re-read after every asynchronous photo operation.
-        load();
-        if (!storageReady) return;
-      }
-      const existing = observations.find(r => r.id === observation.id);
-      if (existing && !TerraJournal.sameFieldRecord(existing, observation)) {
-        showError(formError, "The saved record changed. Review the journal before retrying.");
-        return;
-      }
-      if (!existing && !persist([observation, ...observations])) {
-        if (photoFiles.length) showPendingSaves();
-        return;
+        finishPhotoSave(observation.id);
+        if (!unchanged()) {
+          showError(formError, "The earlier record and photos were saved. Your newer edits are kept.");
+          return;
+        }
+      } else {
+        const existing = observations.find(r => r.id === observation.id);
+        if (existing && !TerraJournal.sameFieldRecord(existing, observation)) {
+          showError(formError, "The saved record changed. Review the journal before retrying.");
+          return;
+        }
+        if (!existing && !persist([observation, ...observations])) return;
       }
       pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
-      if (photoFiles.length) finishPhotoSave(observation.id);
     }
     if (withProject) {
       try { projectMembership(observation, true); }
@@ -709,18 +704,26 @@ const TerraJournal = Object.freeze({
     return true;
   }
 });
-async function checkEvidence(record, count) {
-  const photos = await TerraPhotos.forObservation(record.id);
+function checkEvidence(record, count, photos, requireReceipt) {
   if (!count || photos.length !== count || photos.some((row, i) =>
-    row.index !== i || !row.full?.size || !row.thumb?.size || row.fieldAttempt))
+    row.id !== `${record.id}:${i}` || row.index !== i || !row.full?.size || !row.thumb?.size || row.fieldAttempt))
     throw Error("Incomplete photos");
-  if (photos[0].pending && !TerraJournal.sameFieldRecord(photos[0].pending.record, record))
-    throw Error("Changed receipt");
+  const receipt = photos[0].pending;
+  if ((requireReceipt && !receipt) || (receipt &&
+    (receipt.count !== count || !TerraJournal.sameFieldRecord(receipt.record, record))))
+    throw Error("Missing or changed receipt");
+}
+async function commitPhotoRecord(record, count, { recovery = false, unchanged = () => true } = {}) {
+  await TerraPhotos.commitSave(record.id, photos => {
+    // An ordinary retry may reuse a matching journal record, but cannot recreate
+    // a deleted record from orphaned photos. Recovery always requires a live receipt.
+    const existing = TerraJournal.fieldRecord(record.id);
+    checkEvidence(record, count, photos, recovery || !existing);
+    if (!unchanged()) throw Error("Form changed");
+    if (!TerraJournal.saveField(record)) throw Error("Journal unavailable or changed");
+  });
 }
 function finishPhotoSave(id) {
-  TerraPhotos.finishSave(id).catch(() => {
-    status.textContent = "Record and photos saved. Could not clear the local recovery receipt.";
-  });
   document.querySelectorAll(".recover-observation").forEach(button => {
     if (button.dataset.id === id) button.remove();
   });
@@ -739,8 +742,7 @@ async function showPendingSaves() {
       button.addEventListener("click", async () => {
         button.disabled = true;
         try {
-          await checkEvidence(record, count);
-          if (!TerraJournal.saveField(record)) throw Error("Journal unavailable");
+          await commitPhotoRecord(record, count, { recovery: true });
           finishPhotoSave(record.id);
           status.textContent = "Observation and photos recovered. Add to a project separately if needed.";
         } catch {

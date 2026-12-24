@@ -60,3 +60,11 @@ foreach ($script in $scripts) {
 | f91cf20 | iNaturalist partial publication handling |
 | 740e53e | Shared locks, consent revalidation and interruption tests |
 | 7c80462 | UI completion checks |
+
+## Independent PR #37 receipt-safety review
+
+Reviewed the published candidate `2681941cce0947b9e3a0c4bc23f3d3e8e6cdfa69` in a separate checkout. A stale recovery button could recreate a journal record after its receipt was consumed, its Trash retention expired, and its orphaned photo cleanup failed. The synthetic browser regression reproduced the resurrection on the published candidate.
+
+The correction requires a current matching receipt (including the photo count) for recovery, and for any ordinary photographic retry that would create a missing journal record. A retry may still reuse an unchanged existing record after a project membership failure. The IndexedDB read/write transaction serializes evidence validation, the synchronous journal write and receipt consumption across tabs; receipt consumption completes before success is reported. Added regressions for expired-record resurrection, competing recovery tabs, changed receipt counts, and legitimate project retries. Existing journal and photo formats are unchanged; no data migration or orphan sweep is introduced.
+
+This is not a cross-store atomic transaction: localStorage and IndexedDB still have independent durability. A failure after journal persistence but before receipt consumption can leave a pending receipt. A browser can also lose unsaved edits on forced shutdown. Do not interpret receipt protection as full transactional journal storage; the future database API must retain the authorization and privacy requirements above. No live publication or persistent database was used during this review.

@@ -85,18 +85,28 @@ const TerraPhotos = (() => {
     const rows = await all(db.transaction(STORE).objectStore(STORE).getAll());
     return rows.filter(r => r.index === 0 && r.pending?.record?.id === r.observationId).map(r => r.pending);
   }
-  async function finishSave(id) {
+  // Serialize receipt validation, the synchronous journal write and receipt consumption
+  // with other photo transactions, including recovery requests from other tabs.
+  async function commitSave(id, commit) {
     const db = await open();
     const tx = db.transaction(STORE, "readwrite"), store = tx.objectStore(STORE);
-    const result = done(tx), req = store.get(id + ":0");
+    const result = done(tx), req = store.index("observationId").getAll(id);
+    let failure;
     req.onsuccess = () => {
-      const row = req.result;
-      if (row?.pending?.record?.id === id) {
-        delete row.pending;
-        store.put(row);
+      try {
+        const rows = req.result.sort((a, b) => a.index - b.index);
+        commit(rows); // Must be synchronous; no await across the transaction.
+        if (rows[0]?.pending) {
+          delete rows[0].pending;
+          store.put(rows[0]);
+        }
+      } catch (error) {
+        failure = error;
+        tx.abort();
       }
     };
-    await result;
+    try { await result; }
+    catch (error) { throw failure ?? error; }
   }
   async function forObservation(observationId) {
     const db = await open();
@@ -169,5 +179,5 @@ const TerraPhotos = (() => {
     await completion;
     document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: { observationId: id } }));
   }
-  return Object.freeze({ save, pendingSaves, finishSave, forObservation, covers, counts, remove, discardFieldStage, MAX_PER_OBSERVATION });
+  return Object.freeze({ save, pendingSaves, commitSave, forObservation, covers, counts, remove, discardFieldStage, MAX_PER_OBSERVATION });
 })();
