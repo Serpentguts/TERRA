@@ -124,3 +124,85 @@ test('private picker never inherits public map tile consent', async t => {
   await a.waitForLoadState('networkidle');
   assert.ok(tiles.some(url => url.startsWith('https://tile.openstreetmap.org/')));
 });
+
+async function prepare(a) {
+  await a.fill('#name','Fern');
+  await a.setInputFiles('#photo',photo);
+  await a.evaluate(() => TerraMaps.observation.select(20,20,80,80));
+}
+test('project quota interruption leaves durable photos even after reload', async t => {
+  const { a } = await setup(t);
+  await a.evaluate(() => TerraScreens.reveal(document.querySelector('#project-title')));
+  await a.fill('#project-title','Example');
+  await a.click('#project-save');
+  const id = await a.evaluate(() => {
+    TerraScreens.reveal(document.querySelector('#name'));
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key === 'terra.projects.v1') throw Error('quota');
+      return set.call(this,key,value);
+    };
+    return JSON.parse(localStorage.getItem('terra.projects.v1')).projects[0].id;
+  });
+  await a.selectOption('#discovery-project',id);
+  await prepare(a);
+  await a.click('#add-project-button');
+  await a.locator('#form-error').filter({hasText:'project add failed'}).waitFor();
+  await a.reload();
+  const records = await journal(a);
+  assert.equal(records.length,1);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(r => r.length), records[0].id),1);
+});
+
+test('ordinary save fails closed on photo storage failure, retries once', async t => {
+  const { a } = await setup(t);
+  await prepare(a);
+  await a.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    window.restorePhotos = () => { IDBDatabase.prototype.transaction = transaction; };
+    IDBDatabase.prototype.transaction = function(...args) {
+      if (this.name === 'terra-photos' && args[1] === 'readwrite') throw new DOMException('full','QuotaExceededError');
+      return transaction.apply(this,args);
+    };
+  });
+  await a.click('#save-button');
+  await a.waitForFunction(() => document.querySelector('#form-error').textContent || localStorage.getItem('terra.observations.v1'));
+  assert.deepEqual(await journal(a),[]);
+  await a.evaluate(() => window.restorePhotos());
+  await a.click('#save-button');
+  await a.waitForFunction(() => localStorage.getItem('terra.observations.v1'));
+  assert.equal((await journal(a)).length,1);
+});
+
+test('all six transferred photos persist together', async t => {
+  const { a } = await setup(t);
+  const count = await a.evaluate(async bytes => {
+    const file = new File([new Uint8Array(bytes)],'p.jpg',{type:'image/jpeg'});
+    return TerraPhotos.save('six',Array(6).fill(file));
+  }, [...photo.buffer]);
+  assert.equal(count,6);
+});
+
+test('a journal interruption can recover staged evidence after reopening', async t => {
+  const { a } = await setup(t);
+  await prepare(a);
+  await a.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key === 'terra.observations.v1') throw Error('quota');
+      return set.call(this,key,value);
+    };
+  });
+  await a.click('#save-button');
+  await a.locator('#form-error').filter({hasText:'saved'}).waitFor();
+  assert.deepEqual(await journal(a), []);
+  await a.reload();
+  await a.evaluate(() => TerraScreens.reveal(document.querySelector('#observation-list')));
+  await a.click('.recover-observation');
+  await a.waitForFunction(() => localStorage.getItem('terra.observations.v1'));
+  const records = await journal(a);
+  assert.equal(records.length,1);
+  assert.equal(await a.evaluate(id => TerraPhotos.forObservation(id).then(p => p.length),records[0].id),1);
+  await a.reload();
+  assert.equal((await journal(a)).length,1);
+});

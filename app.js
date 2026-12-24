@@ -47,7 +47,7 @@ let observations = [];
 let storageReady = false;
 let previewUrl = null;
 let previewFile = null;
-// Retry identity is in memory only; never persist workflow bookkeeping.
+// Reuse the same record on project retries. Photo recovery also survives reload.
 let pendingDiscovery = null;
 const projectObservation = document.querySelector("#project-observation");
 const discoveryProject = document.querySelector("#discovery-project");
@@ -299,8 +299,10 @@ function persist(next, errorElement = formError) {
     const retained = TerraData.retain(next);
     // Records that just expired from Trash take their photos with them.
     const expired = next.filter(r => !retained.includes(r)).map(r => r.id);
-    if (expired.length && typeof TerraPhotos !== "undefined") TerraPhotos.remove(expired).catch(() => {});
     localStorage.setItem(STORAGE_KEY, JSON.stringify(retained));
+    if (expired.length && typeof TerraPhotos !== "undefined") TerraPhotos.remove(expired).catch(() => {
+      status.textContent = "Some expired photos could not be removed from this browser.";
+    });
     observations = retained;
     showError(errorElement, "");
     return true;
@@ -502,6 +504,7 @@ const fieldFormSnapshot = () => JSON.stringify({
 async function saveDiscovery(withProject = false) {
   if (savingDiscovery) return;
   savingDiscovery = true;
+  form.setAttribute("aria-busy", "true");
   const fieldDraftId = typeof TerraField !== "undefined" ? TerraField.editingId() : null;
   try {
     if (fieldDraftId) {
@@ -510,7 +513,7 @@ async function saveDiscovery(withProject = false) {
     } else await saveDiscoveryLocked(withProject, null);
   } catch {
     showError(formError, "The save could not be completed. Your form and field draft are kept. Review the journal before retrying.");
-  } finally { savingDiscovery = false; }
+  } finally { savingDiscovery = false; form.removeAttribute("aria-busy"); }
 }
 async function saveDiscoveryLocked(withProject, fieldDraftId) {
     if (fieldDraftId && TerraField.editingId() !== fieldDraftId) return;
@@ -540,16 +543,16 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
       try { projectMembership(observation); }
       catch (error) { showError(formError, `Nothing added. ${error.message}`); return; }
     }
-    const fieldSnapshot = fieldDraftId ? fieldFormSnapshot() : null;
+    const fieldSnapshot = fieldFormSnapshot();
     load();
     if (!storageReady) return;
     const fingerprintOf = ({ id, ...fields }) => JSON.stringify(fields);
     const fingerprint = fingerprintOf(observation);
-    const previous = pendingDiscovery && observations.find(r => r.id === pendingDiscovery.id);
     let fieldPhotoCount = 0;
     const photoFiles = document.querySelector("#save-photos").checked
       ? [...(previewUrl && previewFile ? [previewFile] : []), ...discoveryImages.map(image => image.file).filter(Boolean)]
       : [];
+    if (photoFiles.length) status.textContent = "Saving photos…";
     if (fieldDraftId) {
       if (!previewFile || !photoFiles.length) {
         showError(formError, "Keep the field photo selected and Save photos enabled. To save a separate record, remove the field photo; the original draft stays in the inbox.");
@@ -576,11 +579,46 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
         showError(formError, "Journal save failed. The original field draft and photo are kept. Retry Save.");
         return;
       }
-    } else if (previous && pendingDiscovery.fingerprint === fingerprint && fingerprintOf(previous) === fingerprint) {
-      observation.id = previous.id;
     } else {
-      if (!persist([observation, ...observations])) return;
-      pendingDiscovery = { id: observation.id, fingerprint };
+      const retry = pendingDiscovery?.fingerprint === fingerprint &&
+        pendingDiscovery.files.length === photoFiles.length &&
+        photoFiles.every((file, i) => file === pendingDiscovery.files[i]);
+      if (retry) observation.id = pendingDiscovery.id;
+      if (photoFiles.length) {
+        const unchanged = () => !TerraField.editingId() && fieldFormSnapshot() === fieldSnapshot &&
+          (previewFile ? [previewFile] : []).concat(discoveryImages.map(image => image.file))
+            .every((file, i) => photoFiles[i] === file) &&
+          photoFiles.length === Number(Boolean(previewFile)) + discoveryImages.length;
+        try {
+          if (!retry) {
+            await TerraPhotos.save(observation.id, photoFiles, null, observation);
+            pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
+          }
+          await checkEvidence(observation, photoFiles.length);
+        } catch {
+          showError(formError, "Could not save all photos. Keep your originals and retry. Your form is still here.");
+          return;
+        }
+        if (!unchanged()) {
+          showError(formError, "Your form changed while saving. Check Journal for the earlier photo draft. Your newer edits are kept.");
+          showPendingSaves();
+          return;
+        }
+        // Re-read after every asynchronous photo operation.
+        load();
+        if (!storageReady) return;
+      }
+      const existing = observations.find(r => r.id === observation.id);
+      if (existing && !TerraJournal.sameFieldRecord(existing, observation)) {
+        showError(formError, "The saved record changed. Review the journal before retrying.");
+        return;
+      }
+      if (!existing && !persist([observation, ...observations])) {
+        if (photoFiles.length) showPendingSaves();
+        return;
+      }
+      pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
+      if (photoFiles.length) finishPhotoSave(observation.id);
     }
     if (withProject) {
       try { projectMembership(observation, true); }
@@ -605,14 +643,8 @@ async function saveDiscoveryLocked(withProject, fieldDraftId) {
     transferStatus.textContent = "";
     render();
     projectObservation.value = observation.id;
-    status.textContent = `Saved “${observation.name}” to the local journal in this browser.${withProject ? " Added to the selected TERRA project." : ""} Nothing was published to iNaturalist.${fieldPhotoCount ? ` Saved with ${fieldPhotoCount} photo(s) in this browser.` : photoFiles.length ? " Saving photo…" : " No photo saved."}`;
+    status.textContent = `Saved “${observation.name}” to the local journal in this browser.${withProject ? " Added to the selected TERRA project." : ""} Nothing was published to iNaturalist.${fieldPhotoCount ? ` Saved with ${fieldPhotoCount} photo(s) in this browser.` : photoFiles.length ? ` Saved with ${photoFiles.length} photo${photoFiles.length === 1 ? "" : "s"} in this browser.` : " No photo saved."}`;
     document.dispatchEvent(new CustomEvent("terra:observation-saved", { detail: { name: observation.name, fieldDraftId, evidenceSaved: fieldPhotoCount } }));
-    if (!fieldDraftId && photoFiles.length) {
-      const savedName = observation.name;
-      TerraPhotos.save(observation.id, photoFiles)
-        .then(count => { status.textContent = `Saved “${savedName}” with ${count} photo${count === 1 ? "" : "s"} in this browser. Nothing was uploaded or published.`; })
-        .catch(() => { status.textContent = `Saved “${savedName}”, but its photo couldn't be stored in this browser (storage blocked or full). The observation itself is safe.`; });
-    }
     document.querySelector("#name").focus();
     // The form reset is synchronous with the verified journal commit; subsequent
     // cleanup cannot clear any new form edits. Keep the receipt if cleanup fails.
@@ -665,6 +697,53 @@ const TerraJournal = Object.freeze({
     return true;
   }
 });
+async function checkEvidence(record, count) {
+  const photos = await TerraPhotos.forObservation(record.id);
+  if (!count || photos.length !== count || photos.some((row, i) =>
+    row.index !== i || !row.full?.size || !row.thumb?.size || row.fieldAttempt))
+    throw Error("Incomplete photos");
+  if (photos[0].pending && !TerraJournal.sameFieldRecord(photos[0].pending.record, record))
+    throw Error("Changed receipt");
+}
+function finishPhotoSave(id) {
+  TerraPhotos.finishSave(id).catch(() => {
+    status.textContent = "Record and photos saved. Could not clear the local recovery receipt.";
+  });
+  document.querySelectorAll(".recover-observation").forEach(button => {
+    if (button.dataset.id === id) button.remove();
+  });
+}
+async function showPendingSaves() {
+  const container = document.querySelector("#pending-saves");
+  try {
+    const pending = await TerraPhotos.pendingSaves();
+    container.replaceChildren();
+    for (const { record, count } of pending) {
+      if (!validObservation(record) || TerraJournal.fieldRecord(record.id)) continue;
+      const button = element("button", "secondary-button recover-observation",
+        `Recover unfinished save: ${record.name} · ${record.date} · ${record.privacy} · ${count} photo(s)`);
+      button.type = "button";
+      button.dataset.id = record.id;
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await checkEvidence(record, count);
+          if (!TerraJournal.saveField(record)) throw Error("Journal unavailable");
+          finishPhotoSave(record.id);
+          status.textContent = "Observation and photos recovered. Add to a project separately if needed.";
+        } catch {
+          button.disabled = false;
+          status.textContent = "Could not recover this record. Check storage and the existing journal before retrying.";
+        }
+      });
+      container.append(button);
+    }
+  } catch {
+    container.textContent = "Photo recovery unavailable. Check browser storage permissions.";
+  }
+}
+showPendingSaves();
+
 addProjectButton.addEventListener("click", () => {
   showError(formError, "");
   if (!projectObservation.value) {

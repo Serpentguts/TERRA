@@ -24,7 +24,7 @@ const { chromium } = require('playwright');
     const projects = async () => JSON.parse(await raw(K)).projects;
     const select = id => page.selectOption('#discovery-project', id);
     const mapSelection = () => page.evaluate(() => { if (!TerraMaps.observation.read()) TerraMaps.observation.select(20, 20, 80, 80); });
-    const add = async () => { if (!await page.locator('#project-observation').inputValue()) await mapSelection(); await page.click('#add-project-button'); };
+    const add = async () => { if (!await page.locator('#project-observation').inputValue()) await mapSelection(); await page.click('#add-project-button'); await page.waitForFunction(() => !document.querySelector('#observation-form').hasAttribute('aria-busy')); };
     await page.goto(origin);
     assert.equal(await page.locator('#add-project-button').isDisabled(), true);
     assert.match(await page.locator('#add-project-state').textContent(), /No projects yet/);
