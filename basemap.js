@@ -41,7 +41,7 @@ const TerraBasemap = (() => {
 
   // Adds the basemap and a Streets / Terrain / Outline switch to a Leaflet map.
   // onNote(text) receives short status messages (e.g. tiles couldn't load).
-  function attach(map, { onNote = () => {} } = {}) {
+  function attach(map, { onNote = () => {}, privatePicker = false } = {}) {
     const prefs = readPrefs();
     let outline = null, tiles = null, loaded = false, current = null;
     map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
@@ -55,7 +55,7 @@ const TerraBasemap = (() => {
     function use(base, remember = true) {
       if (!Object.hasOwn(BASES, base) || base === current) return;
       current = base;
-      if (remember) { prefs.base = base; savePrefs(prefs); }
+      if (remember && !privatePicker) { prefs.base = base; savePrefs(prefs); }
       if (tiles) { map.removeLayer(tiles); tiles = null; }
       loaded = false;
       for (const button of control.getContainer().querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.base === base));
@@ -97,7 +97,7 @@ const TerraBasemap = (() => {
       }
     });
     const control = new Switch({ position: "topright" }).addTo(map);
-    use(prefs.base, false);
+    use(privatePicker ? "outline" : prefs.base, false);
     return { use, get base() { return current; } };
   }
   return Object.freeze({ BASES, TILE_HOSTS, PREF_KEY, attach, readPrefs });

@@ -5,7 +5,7 @@
 // including any GPS location, and stored twice: a viewing copy (longest side 1280px) and a
 // square thumbnail for grids. Nothing is uploaded. Journal backups don't include photos yet.
 const TerraPhotos = (() => {
-  const DB = "terra-photos", STORE = "photos", MAX_PER_OBSERVATION = 4;
+  const DB = "terra-photos", STORE = "photos", MAX_PER_OBSERVATION = 6;
   let opening = null;
   function open() {
     if (opening) return opening;
@@ -50,12 +50,15 @@ const TerraPhotos = (() => {
     } finally { URL.revokeObjectURL(url); }
   }
   // Save up to four photos for an observation. Returns how many were saved.
-  async function save(observationId, files, field = null) {
-    const images = files.filter(file => file instanceof Blob && file.type.startsWith("image/")).slice(0, MAX_PER_OBSERVATION);
-    if (!images.length) return 0;
+  async function save(observationId, files, field = null, pending = null) {
+    if (!files.length) return 0;
+    if (files.length > MAX_PER_OBSERVATION) throw Error("Too many photos");
     const encoded = [];
-    for (const file of images) { try { encoded.push(await encode(file)); } catch { /* Skip images the browser can't open. */ } }
-    if (!encoded.length) return 0;
+    // One failed view must fail the entire batch before any evidence is committed.
+    for (const file of files) {
+      if (!(file instanceof Blob) || !file.type.startsWith("image/")) throw Error("Invalid photo");
+      encoded.push(await encode(file));
+    }
     const db = await open();
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
@@ -63,12 +66,47 @@ const TerraPhotos = (() => {
     // holds the draft lock; ordinary journal photos do not carry an attempt marker.
     if (field) field.check();
     try {
-      encoded.forEach((photo, index) => store.put({ id: `${observationId}:${index}`, observationId, index, ...photo,
-        ...(field ? { fieldAttempt: field.attempt } : {}), savedAt: new Date().toISOString() }));
+      encoded.forEach((photo, index) => {
+        const row = { id: `${observationId}:${index}`, observationId, index, ...photo,
+          ...(field ? { fieldAttempt: field.attempt } : {}), savedAt: new Date().toISOString() };
+        if (pending && index === 0) row.pending = { record: pending, count: encoded.length };
+        if (pending) store.add(row);
+        else store.put(row);
+      });
     } catch (error) { tx.abort(); throw error; }
     await done(tx);
     document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: { observationId } }));
     return encoded.length;
+  }
+  // The first photo and recovery receipt commit together. Remove only the
+  // receipt once the separate journal write has succeeded.
+  async function pendingSaves() {
+    const db = await open();
+    const rows = await all(db.transaction(STORE).objectStore(STORE).getAll());
+    return rows.filter(r => r.index === 0 && r.pending?.record?.id === r.observationId).map(r => r.pending);
+  }
+  // Serialize receipt validation, the synchronous journal write and receipt consumption
+  // with other photo transactions, including recovery requests from other tabs.
+  async function commitSave(id, commit) {
+    const db = await open();
+    const tx = db.transaction(STORE, "readwrite"), store = tx.objectStore(STORE);
+    const result = done(tx), req = store.index("observationId").getAll(id);
+    let failure;
+    req.onsuccess = () => {
+      try {
+        const rows = req.result.sort((a, b) => a.index - b.index);
+        commit(rows); // Must be synchronous; no await across the transaction.
+        if (rows[0]?.pending) {
+          delete rows[0].pending;
+          store.put(rows[0]);
+        }
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    };
+    try { await result; }
+    catch (error) { throw failure ?? error; }
   }
   async function forObservation(observationId) {
     const db = await open();
@@ -141,5 +179,5 @@ const TerraPhotos = (() => {
     await completion;
     document.dispatchEvent(new CustomEvent("terra:photos-changed", { detail: { observationId: id } }));
   }
-  return Object.freeze({ save, forObservation, covers, counts, remove, discardFieldStage, MAX_PER_OBSERVATION });
+  return Object.freeze({ save, pendingSaves, commitSave, forObservation, covers, counts, remove, discardFieldStage, MAX_PER_OBSERVATION });
 })();

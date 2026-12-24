@@ -40,12 +40,12 @@ jobs:
       - run: node --test $(ls test-*.cjs | grep -v browser)
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
-      - name: Run all 22 Chromium scripts without retries
+      - name: Run all 23 Chromium scripts without retries
         shell: bash
         run: |
           set -euo pipefail
           scripts=(test-*browser*.cjs)
-          [[ ${#scripts[@]} -eq 22 ]]
+          [[ ${#scripts[@]} -eq 23 ]]
           python -u server.py > "$RUNNER_TEMP/terra-server.log" 2>&1 &
           server=$!
           trap 'kill "$server" || true' EXIT
@@ -57,7 +57,7 @@ jobs:
             node "$script"
           done
           kill -0 "$server"
-          echo "22/22 Chromium scripts passed"
+          echo "23/23 Chromium scripts passed"
       - name: Diagnose runner pressure
         if: failure()
         run: |

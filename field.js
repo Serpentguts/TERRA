@@ -52,7 +52,7 @@ const TerraField = (() => {
     const pick = d.guesses?.[d.chosen ?? 0], sp = d.species, near = d.nearby;
     const common = pick?.commonName || sp?.inat?.commonName, sci = sp?.gbif?.canonicalName || pick?.scientificName;
     if (pick) {
-      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : pick.source === "inat" ? "iNaturalist" : "GBIF");
+      sources.add(pick.source === "plantnet" ? "Pl@ntNet" : pick.source === "inat" ? "iNaturalist" : pick.source === "gbif" && pick.gbifKey ? "GBIF" : "Observer");
       lines.push(`Best guess: ${common ? `${common} (${sci})` : sci}${typeof pick.score === "number" ? `, ${pct(pick.score)} match from Pl@ntNet` : ""}.`);
       const others = (d.guesses ?? []).filter((_, i) => i !== (d.chosen ?? 0)).slice(0, 2);
       if (others.length) lines.push(`Also possible: ${others.map(o => `${o.commonName || o.scientificName}${typeof o.score === "number" ? ` (${pct(o.score)})` : ""}`).join(", ")}.`);
@@ -93,7 +93,7 @@ const TerraField = (() => {
     const record = { id, type: group, name: chosenName.slice(0, 120), notes: (notes ?? "").trim().slice(0, 2000), date, privacy: effectivePrivacy, location };
     const sci = g?.canonicalName || pick?.scientificName;
     if (sci && d.nameFromAgent === chosenName) {
-      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : pick?.source === "inat" && !g ? "inat" : "gbif",
+      record.taxon = Object.fromEntries(Object.entries({ scientificName: sci.slice(0, 200), source: pick?.source === "plantnet" ? "plantnet" : pick?.source === "inat" ? "inat" : g?.key ? "gbif" : "manual",
         gbifKey: Number.isInteger(g?.key) && g.key > 0 ? g.key : Number.isInteger(pick?.gbifKey) && pick.gbifKey > 0 ? pick.gbifKey : undefined,
         score: typeof pick?.score === "number" && pick.score >= 0 && pick.score <= 1 ? pick.score : undefined,
         rank: typeof g?.rank === "string" ? g.rank.toLowerCase().slice(0, 30) : undefined, family: (g?.family || pick?.family || "").slice(0, 60) || undefined,
@@ -198,6 +198,81 @@ const TerraField = (() => {
   let workerDraft = null;
   const activeSession = () => sessions.find(s => !s.ended) ?? null;
   const thumbUrl = d => { if (!urls.has(d.id) && d.thumb) urls.set(d.id, URL.createObjectURL(d.thumb)); return urls.get(d.id); };
+  // One writer per draft in this tab. Each cross-tab comparison and write
+  // happens in the same IndexedDB transaction. Missing rows stay deleted.
+  const edits = new Map();
+  const revision = d => d.revision ?? 0;
+  function saveDraft(d) {
+    let edit = edits.get(d.id);
+    if (edit && edit.draft !== d) {
+      reportDraft(d.id, "Draft changed. Review the unsaved edits in this tab.");
+      return Promise.resolve(false);
+    }
+    if (!edit) {
+      edit = { draft: d };
+      edits.set(d.id, edit);
+    }
+    edit.pending = true;
+    if (edit.writing) return edit.writing;
+    edit.writing = drainEdits(edit);
+    return edit.writing;
+  }
+  async function drainEdits(edit) {
+    const d = edit.draft;
+    try {
+      while (edit.pending) {
+        edit.pending = false;
+        const snapshot = { ...d, revision: revision(d) + 1 };
+        const write = () => mutateDraft(d.id, d, (store, current) => {
+          if (revision(current) !== snapshot.revision - 1) throw Error("Revision changed");
+          store.put({ ...snapshot, photo: current.photo, thumb: current.thumb });
+        }, false);
+        if (navigator.locks) await navigator.locks.request(`terra-field:${d.id}`, write);
+        else await write();
+        d.revision = snapshot.revision;
+      }
+      edits.delete(d.id);
+      if (edit.error) render();
+      return true;
+    } catch (error) {
+      edit.error = error.message === "Draft changed" ? "conflict" : "storage";
+      render();
+      return false;
+    } finally {
+      edit.writing = null;
+    }
+  }
+  async function flushEdits() {
+    await Promise.all([...edits.values()].map(e => e.writing));
+  }
+  window.addEventListener("beforeunload", event => {
+    if (edits.size) { event.preventDefault(); event.returnValue = true; }
+  });
+  function showUnsaved(d, body) {
+    const edit = edits.get(d.id);
+    if (!edit?.error) return;
+    const conflict = edit.error === "conflict";
+    const warning = el("p", "draft-status", conflict
+      ? "Unsaved: this draft changed or was discarded in another tab. Copy your edits before loading the saved version."
+      : "Unsaved changes. Storage failed. Keep this page open, free space and retry.");
+    warning.setAttribute("role", "alert");
+    const button = el("button", "secondary-button draft-retry", conflict ? "Load saved version" : "Retry save");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (conflict) {
+        if (!confirm("Discard these unsaved changes and load the latest inbox?")) return;
+        edits.delete(d.id);
+        button.focus();
+        await reload();
+      } else if (await saveDraft(d)) {
+        await reload();
+        if (d.status === "queued") run();
+      }
+    });
+    body.prepend(warning, button);
+    for (const control of body.querySelectorAll("button:not(.draft-retry), .draft-group")) control.disabled = true;
+  }
+
   let reloadSequence = 0, appliedSequence = 0;
   async function reload() {
     const sequence = ++reloadSequence;
@@ -206,14 +281,20 @@ const TerraField = (() => {
       const snapshot = await Promise.all([all("sessions"), all("drafts")]);
       // A slower read must not undo a newer render after worker completion.
       if (sequence < appliedSequence) return;
+      const local = new Map(drafts.map(d => [d.id, d]));
       [sessions, drafts] = snapshot;
+      // A read started before a successful edit may complete afterwards.
+      for (const edit of edits.values()) {
+        if (!drafts.some(d => d.id === edit.draft.id)) drafts.push(edit.draft);
+      }
+      drafts = drafts.map(d => edits.get(d.id)?.draft ?? (local.has(d.id) && revision(local.get(d.id)) > revision(d) ? local.get(d.id) : d));
       // Both initial and retry work can commit while the read is in flight.
       drafts = drafts.map(d => d.id === workerDraft?.id ? workerDraft :
         d.id === pending?.id && (d.status === "queued" || d.status === "waiting") ? pending : d);
     }
     catch {
       if (sequence < appliedSequence) return;
-      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [];
+      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [...edits.values()].map(edit => edit.draft);
     }
     appliedSequence = sequence;
     drafts.sort((a, b) => (a.capturedAt ?? a.added).localeCompare(b.capturedAt ?? b.added));
@@ -240,7 +321,7 @@ const TerraField = (() => {
         const now = new Date();
         const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
         const taken = meta.taken && meta.taken.slice(0, 10) <= today() ? meta.taken : local;
-        await put("drafts", { id: uid(), sessionId: session.id, added: now.toISOString(), capturedAt: taken, location, privacy: privacyOf(session), analysisConsent: session.analysisConsent === true, nearbyConsent: session.nearbyConsent === true, group: session.group, status: "queued", photo, thumb, guesses: [], chosen: 0, species: null, nearby: null, writeUp: null, note: "" });
+        await tx("drafts", "readwrite", store => store.add({ revision: 0, id: uid(), sessionId: session.id, added: now.toISOString(), capturedAt: taken, location, privacy: privacyOf(session), analysisConsent: session.analysisConsent === true, nearbyConsent: session.nearbyConsent === true, group: session.group, status: "queued", photo, thumb, guesses: [], chosen: 0, species: null, nearby: null, writeUp: null, note: "" }));
         added++;
       } catch { /* Report failed capture or storage below; never claim it was added. */ }
     }
@@ -257,7 +338,13 @@ const TerraField = (() => {
     if (!res.ok) throw { code: body?.error ?? "upstream", message: body?.message ?? "Something went wrong." };
     return body;
   }
+  async function currentDraft(d) {
+    const stored = await get("drafts", d.id);
+    return stored && revision(stored) === revision(d) && stored.saveAttempt?.token === d.saveAttempt?.token &&
+      privacyOf(stored) === privacyOf(d) && canAnalyze(stored) === canAnalyze(d) && canLookup(stored) === canLookup(d);
+  }
   async function work(d) {
+    if (!await currentDraft(d)) throw Error("Draft changed");
     const notes = [];
     d.guesses = []; d.species = null; d.nearby = null;
     d.analysisConsent = canAnalyze(d); d.nearbyConsent = d.nearbyConsent === true;
@@ -270,7 +357,7 @@ const TerraField = (() => {
     }
     const pick = d.guesses[0];
     if (pick) { try { d.species = await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`); } catch (e) { if (e.code === "offline") throw e; } }
-    if (canLookup(d)) {
+    if (canLookup(d) && await currentDraft(d)) {
       const q = new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, ...(pick ? { name: pick.scientificName } : {}) });
       try { d.nearby = await api(`/api/nearby?${q}`); } catch (e) { if (e.code === "offline") throw e; notes.push("Nearby records unavailable right now."); }
     }
@@ -286,20 +373,20 @@ const TerraField = (() => {
     rerun = false;
     try {
       for (;;) {
-        const d = drafts.find(x => x.status === "queued" || x.status === "waiting");
+        const d = drafts.find(x => !edits.has(x.id) && (x.status === "queued" || x.status === "waiting"));
         if (!d) break;
         workerDraft = d;
         d.status = "working"; render();
         try { await work(d); }
         catch (e) {
           d.status = "waiting"; d.error = e.message;
-          await put("drafts", d);
+          await saveDraft(d);
           workerDraft = null;
           await reload();
           break;
         }
         d.error = null;
-        await put("drafts", d);
+        await saveDraft(d);
         workerDraft = null;
         await reload();
       }
@@ -311,17 +398,20 @@ const TerraField = (() => {
   }
   // Choosing another guess (or a nearby species) re-gathers info for it.
   async function choose(d, i, name) {
+    if (edits.get(d.id)?.writing) await edits.get(d.id).writing;
+    if (edits.has(d.id)) return;
+    if (!await currentDraft(d).catch(() => false)) { await reload(); return; }
     if (name) d.guesses = [...d.guesses, { scientificName: name, commonName: "", source: "inat" }], i = d.guesses.length - 1;
     d.chosen = i; delete d.typedName; d.species = null;
     const pick = d.guesses[i];
     d.status = "working"; render();
     try {
       d.species = canAnalyze(d) ? await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`) : null;
-      if (canLookup(d)) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
+      if (canLookup(d) && await currentDraft(d)) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
     } catch { /* Keep what we have. */ }
     d.nameFromAgent = titleCase(pick.commonName || d.species?.inat?.commonName || pick.scientificName);
     d.writeUp = compose(reviewView(d)); d.status = "ready";
-    await put("drafts", d); await reload();
+    await saveDraft(d); await reload();
   }
 
   // ---------- review ----------
@@ -335,6 +425,9 @@ const TerraField = (() => {
   // Serialize approval, full-form save and discard for one draft, including across
   // cooperating tabs on secure origins. All journal checks are fresh, not cached.
   async function withDraftOperation(id, task, busy = () => reportDraft(id, "This draft is busy in another save or tab.")) {
+    if (approving.has(id)) { busy(); return false; }
+    await edits.get(id)?.writing;
+    if (edits.has(id)) return false;
     if (approving.has(id)) { busy(); return false; }
     approving.add(id);
     const controls = [...(cardFor(id)?.querySelectorAll("button, input, select, textarea") ?? [])];
@@ -368,21 +461,22 @@ const TerraField = (() => {
     writeUp: d.writeUp, analysisConsent: d.analysisConsent, nearbyConsent: d.nearbyConsent,
     photoBytes: d.photo?.size, thumbBytes: d.thumb?.size
   });
-  async function mutateDraft(id, expected, mutate) {
+  async function mutateDraft(id, expected, mutate, compareContents = true) {
     const db = await open();
     return new Promise((resolve, reject) => {
       const t = db.transaction("drafts", "readwrite"), store = t.objectStore("drafts");
+      let failure;
       const req = store.get(id);
       req.onsuccess = () => {
         try {
           const current = req.result;
-          if (!current || draftState(current) !== draftState(expected) ||
+          if (!current || revision(current) !== revision(expected) || (compareContents && draftState(current) !== draftState(expected)) ||
               current.saveAttempt?.token !== expected.saveAttempt?.token) throw Error("Draft changed");
           mutate(store, current);
-        } catch { t.abort(); }
+        } catch (error) { failure = error; t.abort(); }
       };
       t.oncomplete = resolve;
-      t.onerror = t.onabort = () => reject(t.error ?? Error("Draft write interrupted or changed"));
+      t.onerror = t.onabort = () => reject(failure ?? t.error ?? Error("Draft write interrupted or changed"));
     });
   }
   // A receipt is written before either store is committed. It identifies the exact
@@ -399,6 +493,7 @@ const TerraField = (() => {
   async function stageField(record, files) {
     const d = await get("drafts", record.id);
     if (!d || files.length !== 1) throw Error("Field evidence is missing");
+    if (edits.has(d.id)) throw Error("Unsaved changes");
     if (editing === d.id && editingSource !== draftState(d)) throw Error("The inbox draft changed; review the latest draft before saving");
     const existing = TerraJournal.fieldRecord(record.id);
     if (existing) {
@@ -485,6 +580,10 @@ const TerraField = (() => {
       try {
         const stored = await get("drafts", d.id);
         if (!stored) { await reload(); return; }
+        if (revision(stored) !== revision(d) || stored.saveAttempt?.token !== d.saveAttempt?.token) {
+          reportDraft(d.id, "Draft changed in another tab. Reload before discarding.");
+          return;
+        }
         // Including records in Trash. A referenced photo is never deleted by a draft discard.
         if (!TerraJournal.fieldRecord(d.id)) {
           await TerraPhotos.discardFieldStage(d.id, stored.photo, () => assertUnreferenced(d.id));
@@ -495,8 +594,18 @@ const TerraField = (() => {
   }
   // Hand a draft to the full Record form for detailed edits; it leaves the inbox when saved.
   let editing = null, editingSource = null, transferring = false;
-  function editInForm(d, card) {
-    if (approving.has(d.id)) return;
+  async function editInForm(d, card) {
+    const before = fieldFormSnapshot(), priorPhoto = previewFile;
+    await edits.get(d.id)?.writing;
+    if (approving.has(d.id) || edits.has(d.id)) return;
+    if (!await currentDraft(d).catch(() => false)) {
+      reportDraft(d.id, "Draft changed or unavailable. Reload before editing.");
+      return;
+    }
+    if (fieldFormSnapshot() !== before || priorPhoto !== previewFile || !card.isConnected || edits.has(d.id)) {
+      reportDraft(d.id, "The form or draft changed. Review it before retrying.");
+      return;
+    }
     editing = d.id;
     editingSource = draftState(d);
     transferring = true;
@@ -546,17 +655,81 @@ const TerraField = (() => {
   }
   async function postToInat(record) {
     if (!INAT_LIVE) return previewInat(record);
+    if (!navigator.locks) {
+      TerraScreens.toast("Posting requires a secure browser with cross-tab locks.");
+      return null;
+    }
+    try {
+      return await navigator.locks.request(publicationKey(record.id), () => publish(record));
+    } catch {
+      TerraScreens.toast("Could not verify local storage or publication status. Check iNaturalist before retrying.");
+      return null;
+    }
+  }
+
+  async function publish(record) {
     const t = readToken();
     if (!t) { TerraScreens.toast("Add a fresh iNaturalist token first (Record → Agent inbox → iNaturalist).", { href: "#record", label: "Add token" }); return null; }
-    const form = new FormData();
-    form.append("observation", JSON.stringify(inatFields(record)));
-    try { for (const p of (await TerraPhotos.forObservation(record.id)).slice(0, 4)) form.append("photos", p.full ?? p.blob ?? p, "photo.jpg"); } catch { /* Post without photos. */ }
-    try {
-      const r = await api("/api/inat/observations", { method: "POST", body: form, headers: { "X-iNat-Token": t.token } });
-      TerraJournal.update(record.id, { inat: { id: r.id, url: r.url, posted: today() } });
-      TerraScreens.toast(`Posted “${record.name}” to iNaturalist${r.photos ? ` with ${r.photos} photo${r.photos === 1 ? "" : "s"}` : ""}.`, { href: r.url, label: "Open" });
-      return r;
-    } catch (e) { TerraScreens.toast(`Not posted: ${e.message}`); return null; }
+    const key = publicationKey(record.id);
+    const receipt = JSON.parse(localStorage.getItem(key) || "null");
+    if (receipt?.sending) {
+      TerraScreens.toast("Publication status unknown. Check your iNaturalist account before submitting again.");
+      return null;
+    }
+    if (record.inat && !receipt) return record.inat;
+    const photos = await TerraPhotos.forObservation(record.id);
+    const current = TerraJournal.fieldRecord(record.id);
+    if (!current || current.deletedAt || !TerraJournal.sameFieldRecord(current, record)) {
+      TerraScreens.toast("Journal changed. Reload before publishing.");
+      return null;
+    }
+    const total = Math.min(4, photos.length);
+    if (receipt && (!Number.isSafeInteger(receipt.id) || receipt.id <= 0 ||
+        (current.inat && current.inat.id !== receipt.id) || receipt.total !== total ||
+        !Number.isInteger(receipt.uploaded) || receipt.uploaded < 0 || receipt.uploaded > total)) {
+      TerraScreens.toast("Publication receipt or saved photos changed. Check iNaturalist.");
+      return null;
+    }
+    let progress = receipt;
+    if (!receipt || receipt.uploaded < total) {
+      if (receipt && !confirm(`Check iNaturalist observation ${receipt.id} first. Retry ${total - receipt.uploaded} unconfirmed photo(s) only if missing?`)) return null;
+      if (!receipt && photos.length > total && !confirm("iNaturalist accepts only the first four photos here. Post with those four?")) return null;
+      const form = new FormData();
+      const offset = receipt?.uploaded ?? 0;
+      const fields = receipt ? { date: record.date, privacy: record.privacy, resumeId: receipt.id } : inatFields(record);
+      form.append("observation", JSON.stringify(fields));
+      for (const p of photos.slice(offset, total)) {
+        const blob = p.full ?? p.blob;
+        if (!blob?.size) throw Error("Missing evidence");
+        form.append("photos", blob, "photo.jpg");
+      }
+      // A lost creation response must never implicitly authorize a second create.
+      if (!receipt) localStorage.setItem(key, JSON.stringify({ sending: true }));
+      let result;
+      try {
+        result = await api("/api/inat/observations", { method: "POST", body: form, headers: { "X-iNat-Token": t.token } });
+      } catch (e) {
+        if (!receipt && ["posting_disabled", "bad_token", "no_token", "bad_date", "bad_location", "bad_privacy", "bad_image", "quota"].includes(e.code))
+          localStorage.removeItem(key);
+        TerraScreens.toast(`${e.message} Check iNaturalist before retrying.`);
+        return null;
+      }
+      if (!Number.isSafeInteger(result?.id) || result.id <= 0 || (receipt && result.id !== receipt.id) ||
+          !Number.isInteger(result.photos) || result.photos < 0 || result.photos > total - offset) throw Error("Invalid receipt");
+      progress = { id: result.id, uploaded: offset + result.photos, total, posted: receipt?.posted ?? today() };
+      localStorage.setItem(key, JSON.stringify(progress));
+    }
+    const link = { id: progress.id, url: `https://www.inaturalist.org/observations/${progress.id}`, posted: progress.posted };
+    const complete = progress.uploaded === total;
+    if (!TerraJournal.update(record.id, { inat: link })) {
+      TerraScreens.toast("Posted, but the journal link could not be saved. Retry to recover the link.", { href: link.url, label: "Open" });
+      return null;
+    }
+    if (complete) localStorage.removeItem(key);
+    TerraScreens.toast(complete ? `Posted “${record.name}” to iNaturalist with ${total} photo(s).`
+      : `Observation posted. ${progress.uploaded} of ${total} photos confirmed. Check iNaturalist before retrying photos in Journal.`,
+      { href: link.url, label: "Open" });
+    return link;
   }
 
   // ---------- rendering ----------
@@ -622,7 +795,7 @@ const TerraField = (() => {
     const view = reviewView(d);
     const where = privacyOf(d) === "hidden" ? "Location hidden" : d.location ? `${d.location.lat.toFixed(3)}, ${d.location.lon.toFixed(3)} (${d.location.source === "photo" ? "from photo" : "from device"})` : "No location";
     body.append(el("p", "draft-meta", `${when} · ${where}`));
-    if (d.status !== "ready") { body.append(el("p", "draft-state", d.error ? `${statusText[d.status]}: ${d.error}` : statusText[d.status])); c.append(img, body); return c; }
+    if (d.status !== "ready") { showUnsaved(d, body); body.append(el("p", "draft-state", d.error ? `${statusText[d.status]}: ${d.error}` : statusText[d.status])); c.append(img, body); return c; }
     // After a committed save, the receipt represents the already-saved full-form values.
     // Do not invite unsaved edits or another post while only inbox cleanup remains.
     let savedReceipt = false;
@@ -653,22 +826,20 @@ const TerraField = (() => {
       body.append(g);
     }
     const row = el("div", "draft-fields");
-    const name = el("input", "draft-name"); name.value = d.typedName ?? d.nameFromAgent ?? ""; name.addEventListener("input", () => { d.typedName = name.value; put("drafts", d).catch(() => {}); }); name.placeholder = "Name (or leave blank for Unknown)"; name.maxLength = 120; name.setAttribute("aria-label", "Name");
+    const name = el("input", "draft-name"); name.value = d.typedName ?? d.nameFromAgent ?? ""; name.addEventListener("input", () => { d.typedName = name.value; saveDraft(d); }); name.placeholder = "Name (or leave blank for Unknown)"; name.maxLength = 120; name.setAttribute("aria-label", "Name");
     const group = el("select", "draft-group"); group.setAttribute("aria-label", "Group");
     for (const [v, label] of Object.entries(GROUP_LABEL)) group.append(new Option(label, v, false, v === d.group));
-    group.addEventListener("change", async () => { d.group = group.value; d.status = "queued"; d.species = null; d.nearby = null; await put("drafts", d); render(); run(); });
+    group.addEventListener("change", async () => { d.group = group.value; d.status = "queued"; d.species = null; d.nearby = null; if (await saveDraft(d)) { render(); run(); } });
     const privacy = el("select", "draft-privacy"); privacy.setAttribute("aria-label", "Location privacy");
     for (const [v, label] of [["approximate", "Approximate location"], ["exact", "Exact location"], ["hidden", "Hide location"]]) privacy.append(new Option(label, v, false, v === (d.location ? privacyOf(d) : "hidden")));
     if (!d.location) privacy.disabled = true;
     privacy.addEventListener("change", async () => {
       if (approving.has(d.id)) return;
-      const previous = d.privacy;
       d.privacy = privacy.value;
-      // Keep historical raw evidence locally, but never display/use hidden coordinates.
-      // No new requests are made by switching privacy.
-      try { await put("drafts", d); }
-      catch { d.privacy = previous; privacy.value = privacyOf(d); }
+      // Keep the requested restriction visible even if persistence fails.
+      const saved = saveDraft(d);
       render();
+      await saved;
     });
     row.append(name, group, privacy);
     body.append(row);
@@ -679,7 +850,7 @@ const TerraField = (() => {
     const notes = el("textarea", "draft-notes"); notes.rows = 3; notes.maxLength = 2000; notes.placeholder = "Your field notes, in your own words. Tap a question above to start."; notes.setAttribute("aria-label", "Your notes");
     notes.value = d.notes ?? "";
     const grow = () => { notes.style.height = "auto"; notes.style.height = `${Math.min(notes.scrollHeight + 2, 320)}px`; };
-    notes.addEventListener("input", () => { d.notes = notes.value; grow(); put("drafts", d).catch(() => {}); });
+    notes.addEventListener("input", () => { d.notes = notes.value; grow(); saveDraft(d); });
     requestAnimationFrame(grow);
     const asks = el("div", "note-prompts"); asks.setAttribute("role", "group"); asks.setAttribute("aria-label", "Questions for your notes");
     asks.append(el("small", "note-prompts-label", "The agent asks:"));
@@ -703,8 +874,9 @@ const TerraField = (() => {
     postBtn.hidden = INAT_LIVE && !readToken();
     btn("Edit in full form", "secondary-button draft-edit", () => editInForm(d, c));
     btn("Delete", "text-button draft-delete", () => remove(d));
-    body.append(actions, el("p", "draft-status", ""));
+    body.append(actions, el("p", edits.get(d.id)?.error ? "draft-detail" : "draft-status", ""));
     body.lastChild.setAttribute("role", "status");
+    showUnsaved(d, body);
     c.append(img, body);
     if (approving.has(d.id)) for (const control of c.querySelectorAll("button, input, select, textarea")) control.disabled = true;
     return c;
@@ -756,6 +928,6 @@ const TerraField = (() => {
   $("inat-forget").addEventListener("click", () => { try { localStorage.removeItem(INAT_KEY); } catch { /* Nothing saved. */ } render(); });
   window.addEventListener("online", run);
   reload().then(run);
-  return Object.freeze({ season, compose, toRecord, inatFields, tokenFresh, notePrompts, addPromptLine, postToInat, readToken, GROUP_LABEL, INAT_LIVE, reload, run, editingId: () => editing, isTransferring: () => transferring, cancelEdit, withDraftOperation, stageField, finishSavedDraft });
+  return Object.freeze({ season, compose, toRecord, inatFields, tokenFresh, notePrompts, addPromptLine, postToInat, readToken, GROUP_LABEL, INAT_LIVE, reload, run, flushEdits, editingId: () => editing, isTransferring: () => transferring, cancelEdit, withDraftOperation, stageField, finishSavedDraft });
 })();
 if (typeof module !== "undefined") module.exports = TerraField;

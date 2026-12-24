@@ -7,6 +7,7 @@ const fs = require('node:fs/promises');
 async function saveObservation(page) {
   await page.evaluate(() => { if (!TerraMaps.observation.read()) TerraMaps.observation.select(20, 20, 80, 80); });
   await page.click('#save-button');
+  await page.waitForFunction(() => !document.querySelector('#observation-form').hasAttribute('aria-busy'));
 }
 
 async function testRestore(page, key, exported) {

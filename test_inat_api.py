@@ -82,6 +82,27 @@ class Posting(unittest.TestCase):
         data = {"observation": json.dumps(fields), "photos": [(io.BytesIO(p), "p.jpg") for p in photos]}
         return self.client.post("/api/inat/observations", data=data, content_type="multipart/form-data", headers={"X-iNat-Token": token} if token else {})
 
+    def test_invalid_resume_cannot_create_an_observation(self):
+        with patch.object(agent_api, "http") as http:
+            for value in (0, -1, True, None, "123"):
+                result = self.post({"date": "2024-03-13", "privacy": "hidden", "resumeId": value})
+                self.assertEqual(result.status_code, 400)
+            http.assert_not_called()
+
+    def test_attachment_failure_returns_receipt_and_resumes_without_creation(self):
+        fields = {"date": "2024-03-13", "privacy": "hidden"}
+        with patch.object(agent_api, "http", side_effect=[{"id": 93}, {"id": 1}, TimeoutError()]) as http:
+            body = self.post(fields, (JPEG, JPEG)).get_json()
+            self.assertEqual(http.call_count, 3)
+            self.assertEqual((body["id"], body["photos"], body["partial"]), (93, 1, True))
+        for result in (TimeoutError(), {"id": 2}):
+            with patch.object(agent_api, "http", side_effect=[result]) as http:
+                resumed = self.post({**fields, "resumeId": 93}).get_json()
+                self.assertEqual(http.call_count, 1)
+                self.assertTrue(http.call_args.args[0].endswith("/observation_photos"))
+                self.assertEqual(resumed["id"], 93)
+                self.assertEqual(resumed["photos"], int(isinstance(result, dict)))
+
     def test_posts_only_what_was_approved_with_geoprivacy_and_photos(self):
         calls = []
         fields = {"name": "Western sword fern", "taxonId": 52611, "date": "2024-03-13", "privacy": "approximate", "lat": 37.774912, "lon": -122.419416, "accuracy": 12,
