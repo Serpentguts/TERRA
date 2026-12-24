@@ -330,6 +330,15 @@ function confirmDelete(name) {
   return new Promise(resolve => dialog.addEventListener("close", () => resolve(dialog.returnValue === "delete"), { once: true }));
 }
 
+function publicationKey(id) { return "terra.inat.receipt.v1." + id; }
+function retryPhotos(observation) {
+  try {
+    const receipt = JSON.parse(localStorage.getItem(publicationKey(observation.id)));
+    return window.TERRA_INAT_LIVE === true && receipt?.id === observation.inat?.id &&
+      Boolean(receipt && receipt.uploaded < receipt.total);
+  } catch { return false; }
+}
+
 function render() {
   document.dispatchEvent(new Event("terra:journal-rendered"));
   list.replaceChildren();
@@ -402,10 +411,13 @@ function render() {
         const link = element("a", "card-inat", "On iNaturalist ↗");
         link.href = observation.inat.url; link.target = "_blank"; link.rel = "noopener noreferrer";
         card.append(link);
-      } else {
+      }
+      const partial = retryPhotos(observation);
+      if (!observation.inat || partial) {
         // The initial journal render precedes field.js. Resolve the helper on click, so saved
         // observations (including restored legacy records) retain their preview button on reload.
-        const post = element("button", "text-button card-inat-post", "Post to iNaturalist");
+        const caption = partial ? "Retry photos on iNaturalist" : "Post to iNaturalist";
+        const post = element("button", "text-button card-inat-post", caption);
         post.type = "button";
         post.addEventListener("click", async () => {
           if (typeof TerraField === "undefined") {
@@ -416,7 +428,7 @@ function render() {
           post.textContent = "Posting…";
           if (!(await TerraField.postToInat(observation))) {
             post.disabled = false;
-            post.textContent = "Post to iNaturalist";
+            post.textContent = caption;
           }
         });
         card.append(post);

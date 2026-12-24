@@ -206,3 +206,66 @@ test('a journal interruption can recover staged evidence after reopening', async
   await a.reload();
   assert.equal((await journal(a)).length,1);
 });
+
+test('partial publication resumes attachments across reload and repeated retries', async t => {
+  const { a, context } = await setup(t);
+  await a.addInitScript(() => {
+    window.TERRA_INAT_LIVE = true;
+    localStorage.setItem('terra.inat.v1', JSON.stringify({token:'synthetic.test.only', saved:Date.now()}));
+  });
+  await a.reload();
+  const calls = [];
+  await context.route('**/api/inat/observations', r => {
+    const body = r.request().postDataBuffer().toString('latin1');
+    const fields = JSON.parse(body.match(/name="observation"\r\n\r\n(\{.*?\})\r\n/s)[1]);
+    calls.push([fields.resumeId, (body.match(/name="photos"/g) || []).length]);
+    return r.fulfill({ json: { id:93, url:'https://www.inaturalist.org/observations/93',
+      photos: calls.length === 2 ? 0 : 1, partial: calls.length < 3 } });
+  });
+  await a.evaluate(async bytes => {
+    const file = new File([new Uint8Array(bytes)],'p.jpg',{type:'image/jpeg'});
+    await TerraPhotos.save('sample',[file,file]);
+    TerraJournal.add({id:'sample',name:'Fern',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'});
+  }, [...photo.buffer]);
+  a.on('dialog', d => d.accept());
+  const post = () => a.evaluate(() => TerraField.postToInat(TerraJournal.fieldRecord('sample')));
+  await post();
+  assert.equal((await journal(a))[0].inat.id,93);
+  await a.reload();
+  assert.match(await a.textContent('.card-inat-post'), /retry photos/i);
+  await post(); await post(); await post();
+  assert.deepEqual(calls, [[undefined,2],[93,1],[93,1]]);
+  assert.equal(await a.locator('.card-inat-post').count(),0);
+});
+
+for (const fault of ['lost response','journal quota']) test('no duplicate creation after ' + fault, async t => {
+  const { a, context } = await setup(t);
+  let calls = 0;
+  await context.route('**/api/inat/observations', r => {
+    calls++;
+    if (fault === 'lost response') return r.abort();
+    return r.fulfill({json:{id:44,photos:0}});
+  });
+  await a.addInitScript(() => {
+    window.TERRA_INAT_LIVE = true;
+    localStorage.setItem('terra.inat.v1', JSON.stringify({token:'synthetic.test.only',saved:Date.now()}));
+  });
+  await a.reload();
+  await a.evaluate(fault => {
+    TerraJournal.add({id:'sample',name:'Fern',type:'plant',date:'2025-01-01',notes:'',privacy:'hidden'});
+    if (fault === 'journal quota') {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key,value) {
+        if (key === 'terra.observations.v1') throw Error('quota');
+        return set.call(this,key,value);
+      };
+    }
+  }, fault);
+  const post = () => a.evaluate(() => TerraField.postToInat(TerraJournal.fieldRecord('sample')));
+  await post();
+  assert.equal((await journal(a))[0].inat,undefined);
+  await a.reload();
+  await post();
+  assert.equal(calls,1);
+  assert.equal((await journal(a))[0].inat?.id, fault === 'journal quota' ? 44 : undefined);
+});

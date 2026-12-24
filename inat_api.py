@@ -124,9 +124,12 @@ def post_observation(token, fields, photos):
             observation["positional_accuracy"] = int(accuracy)
     if name and name.lower() != "unknown":
         observation["species_guess"] = name
+    resume = fields.get("resumeId")
+    if "resumeId" in fields and (type(resume) is not int or resume <= 0 or not photos):
+        raise agent_api.AgentError(400, "bad_receipt", "Invalid attachment retry.")
     taxon_id = fields.get("taxonId")
     scientific = " ".join(str(fields.get("scientificName") or "").split())[:200]
-    if not (isinstance(taxon_id, int) and taxon_id > 0) and scientific and agent_api.NAME_RE.match(scientific):
+    if resume is None and not (isinstance(taxon_id, int) and taxon_id > 0) and scientific and agent_api.NAME_RE.match(scientific):
         # Attach iNaturalist's taxon only on an exact scientific-name match; otherwise the name stays a guess.
         try:
             hits = _get("/taxa", {"q": scientific, "per_page": 3, "is_active": "true"}).get("results") or []
@@ -138,17 +141,14 @@ def post_observation(token, fields, photos):
     if len(photos) > 4 or any(len(p) > agent_api.MAX_IMAGE or not agent_api.image_type(p) for p in photos):
         raise agent_api.AgentError(400, "bad_image", "Up to 4 JPEG or PNG photos, 8 MB each.")
     headers = {"Authorization": token}
+    obs_id = resume
     try:
-        created = agent_api.http(f"{API}/observations", data=json.dumps({"observation": observation}).encode(), headers={**headers, "Content-Type": "application/json"}, timeout=30)
-        record = (created.get("results") or [created])[0] if isinstance(created, dict) else {}
-        obs_id = record.get("id")
-        if not isinstance(obs_id, int):
-            raise agent_api.AgentError(502, "upstream", "iNaturalist didn't confirm the new observation.")
-        uploaded = 0
-        for photo in photos:
-            body, kind = _multipart({"observation_photo[observation_id]": obs_id}, {"file": ("photo.jpg", photo, agent_api.image_type(photo))})
-            agent_api.http(f"{API}/observation_photos", data=body, headers={**headers, "Content-Type": kind}, timeout=60)
-            uploaded += 1
+        if obs_id is None:
+            created = agent_api.http(f"{API}/observations", data=json.dumps({"observation": observation}).encode(), headers={**headers, "Content-Type": "application/json"}, timeout=30)
+            record = (created.get("results") or [created])[0] if isinstance(created, dict) else {}
+            obs_id = record.get("id") if isinstance(record, dict) else None
+            if type(obs_id) is not int or obs_id <= 0:
+                raise agent_api.AgentError(502, "upstream", "iNaturalist didn't confirm the new observation.")
     except urllib.error.HTTPError as error:
         if error.code == 401:
             raise agent_api.AgentError(401, "bad_token", "iNaturalist didn't accept the token. Tokens last 24 hours; get a fresh one and try again.") from None
@@ -157,4 +157,17 @@ def post_observation(token, fields, photos):
         raise agent_api.AgentError(502, "upstream", "iNaturalist couldn't save this observation right now.") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise agent_api.AgentError(502, "upstream", "Couldn't reach iNaturalist. Check this computer's internet connection.") from None
-    return {"id": obs_id, "url": f"https://www.inaturalist.org/observations/{obs_id}", "photos": uploaded}
+    # Creation is already committed upstream. Always return the recoverable
+    # receipt, even when an attachment response is missing or ambiguous.
+    receipt = {"id": obs_id, "url": f"https://www.inaturalist.org/observations/{obs_id}", "photos": 0}
+    for photo in photos:
+        body, kind = _multipart({"observation_photo[observation_id]": obs_id}, {"file": ("photo.jpg", photo, agent_api.image_type(photo))})
+        try:
+            result = agent_api.http(f"{API}/observation_photos", data=body, headers={**headers, "Content-Type": kind}, timeout=60)
+            if not isinstance(result, dict) or type(result.get("id")) is not int or result["id"] <= 0:
+                raise ValueError("Unconfirmed photo")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            receipt["partial"] = True
+            break
+        receipt["photos"] += 1
+    return receipt

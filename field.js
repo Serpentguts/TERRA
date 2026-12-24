@@ -633,17 +633,81 @@ const TerraField = (() => {
   }
   async function postToInat(record) {
     if (!INAT_LIVE) return previewInat(record);
+    if (!navigator.locks) {
+      TerraScreens.toast("Posting requires a secure browser with cross-tab locks.");
+      return null;
+    }
+    try {
+      return await navigator.locks.request(publicationKey(record.id), () => publish(record));
+    } catch {
+      TerraScreens.toast("Could not verify local storage or publication status. Check iNaturalist before retrying.");
+      return null;
+    }
+  }
+
+  async function publish(record) {
     const t = readToken();
     if (!t) { TerraScreens.toast("Add a fresh iNaturalist token first (Record → Agent inbox → iNaturalist).", { href: "#record", label: "Add token" }); return null; }
-    const form = new FormData();
-    form.append("observation", JSON.stringify(inatFields(record)));
-    try { for (const p of (await TerraPhotos.forObservation(record.id)).slice(0, 4)) form.append("photos", p.full ?? p.blob ?? p, "photo.jpg"); } catch { /* Post without photos. */ }
-    try {
-      const r = await api("/api/inat/observations", { method: "POST", body: form, headers: { "X-iNat-Token": t.token } });
-      TerraJournal.update(record.id, { inat: { id: r.id, url: r.url, posted: today() } });
-      TerraScreens.toast(`Posted “${record.name}” to iNaturalist${r.photos ? ` with ${r.photos} photo${r.photos === 1 ? "" : "s"}` : ""}.`, { href: r.url, label: "Open" });
-      return r;
-    } catch (e) { TerraScreens.toast(`Not posted: ${e.message}`); return null; }
+    const key = publicationKey(record.id);
+    const receipt = JSON.parse(localStorage.getItem(key) || "null");
+    if (receipt?.sending) {
+      TerraScreens.toast("Publication status unknown. Check your iNaturalist account before submitting again.");
+      return null;
+    }
+    if (record.inat && !receipt) return record.inat;
+    const photos = await TerraPhotos.forObservation(record.id);
+    const current = TerraJournal.fieldRecord(record.id);
+    if (!current || current.deletedAt || !TerraJournal.sameFieldRecord(current, record)) {
+      TerraScreens.toast("Journal changed. Reload before publishing.");
+      return null;
+    }
+    const total = Math.min(4, photos.length);
+    if (receipt && (!Number.isSafeInteger(receipt.id) || receipt.id <= 0 ||
+        (current.inat && current.inat.id !== receipt.id) || receipt.total !== total ||
+        !Number.isInteger(receipt.uploaded) || receipt.uploaded < 0 || receipt.uploaded > total)) {
+      TerraScreens.toast("Publication receipt or saved photos changed. Check iNaturalist.");
+      return null;
+    }
+    let progress = receipt;
+    if (!receipt || receipt.uploaded < total) {
+      if (receipt && !confirm(`Check iNaturalist observation ${receipt.id} first. Retry ${total - receipt.uploaded} unconfirmed photo(s) only if missing?`)) return null;
+      if (!receipt && photos.length > total && !confirm("iNaturalist accepts only the first four photos here. Post with those four?")) return null;
+      const form = new FormData();
+      const offset = receipt?.uploaded ?? 0;
+      const fields = receipt ? { date: record.date, privacy: record.privacy, resumeId: receipt.id } : inatFields(record);
+      form.append("observation", JSON.stringify(fields));
+      for (const p of photos.slice(offset, total)) {
+        const blob = p.full ?? p.blob;
+        if (!blob?.size) throw Error("Missing evidence");
+        form.append("photos", blob, "photo.jpg");
+      }
+      // A lost creation response must never implicitly authorize a second create.
+      if (!receipt) localStorage.setItem(key, JSON.stringify({ sending: true }));
+      let result;
+      try {
+        result = await api("/api/inat/observations", { method: "POST", body: form, headers: { "X-iNat-Token": t.token } });
+      } catch (e) {
+        if (!receipt && ["posting_disabled", "bad_token", "no_token", "bad_date", "bad_location", "bad_privacy", "bad_image", "quota"].includes(e.code))
+          localStorage.removeItem(key);
+        TerraScreens.toast(`${e.message} Check iNaturalist before retrying.`);
+        return null;
+      }
+      if (!Number.isSafeInteger(result?.id) || result.id <= 0 || (receipt && result.id !== receipt.id) ||
+          !Number.isInteger(result.photos) || result.photos < 0 || result.photos > total - offset) throw Error("Invalid receipt");
+      progress = { id: result.id, uploaded: offset + result.photos, total, posted: receipt?.posted ?? today() };
+      localStorage.setItem(key, JSON.stringify(progress));
+    }
+    const link = { id: progress.id, url: `https://www.inaturalist.org/observations/${progress.id}`, posted: progress.posted };
+    const complete = progress.uploaded === total;
+    if (!TerraJournal.update(record.id, { inat: link })) {
+      TerraScreens.toast("Posted, but the journal link could not be saved. Retry to recover the link.", { href: link.url, label: "Open" });
+      return null;
+    }
+    if (complete) localStorage.removeItem(key);
+    TerraScreens.toast(complete ? `Posted “${record.name}” to iNaturalist with ${total} photo(s).`
+      : `Observation posted. ${progress.uploaded} of ${total} photos confirmed. Check iNaturalist before retrying photos in Journal.`,
+      { href: link.url, label: "Open" });
+    return link;
   }
 
   // ---------- rendering ----------
