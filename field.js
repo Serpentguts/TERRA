@@ -204,7 +204,10 @@ const TerraField = (() => {
   const revision = d => d.revision ?? 0;
   function saveDraft(d) {
     let edit = edits.get(d.id);
-    if (edit && edit.draft !== d) return Promise.resolve(false);
+    if (edit && edit.draft !== d) {
+      reportDraft(d.id, "Draft changed. Review the unsaved edits in this tab.");
+      return Promise.resolve(false);
+    }
     if (!edit) {
       edit = { draft: d };
       edits.set(d.id, edit);
@@ -220,10 +223,12 @@ const TerraField = (() => {
       while (edit.pending) {
         edit.pending = false;
         const snapshot = { ...d, revision: revision(d) + 1 };
-        await mutateDraft(d.id, d, (store, current) => {
+        const write = () => mutateDraft(d.id, d, (store, current) => {
           if (revision(current) !== snapshot.revision - 1) throw Error("Revision changed");
           store.put({ ...snapshot, photo: current.photo, thumb: current.thumb });
         }, false);
+        if (navigator.locks) await navigator.locks.request(`terra-field:${d.id}`, write);
+        else await write();
         d.revision = snapshot.revision;
       }
       edits.delete(d.id);
@@ -289,7 +294,7 @@ const TerraField = (() => {
     }
     catch {
       if (sequence < appliedSequence) return;
-      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [];
+      $("field-status").textContent = "Field sessions need browser storage (IndexedDB), which is blocked here."; sessions = []; drafts = [...edits.values()].map(edit => edit.draft);
     }
     appliedSequence = sequence;
     drafts.sort((a, b) => (a.capturedAt ?? a.added).localeCompare(b.capturedAt ?? b.added));
@@ -333,7 +338,13 @@ const TerraField = (() => {
     if (!res.ok) throw { code: body?.error ?? "upstream", message: body?.message ?? "Something went wrong." };
     return body;
   }
+  async function currentDraft(d) {
+    const stored = await get("drafts", d.id);
+    return stored && revision(stored) === revision(d) && stored.saveAttempt?.token === d.saveAttempt?.token &&
+      privacyOf(stored) === privacyOf(d) && canAnalyze(stored) === canAnalyze(d) && canLookup(stored) === canLookup(d);
+  }
   async function work(d) {
+    if (!await currentDraft(d)) throw Error("Draft changed");
     const notes = [];
     d.guesses = []; d.species = null; d.nearby = null;
     d.analysisConsent = canAnalyze(d); d.nearbyConsent = d.nearbyConsent === true;
@@ -346,7 +357,7 @@ const TerraField = (() => {
     }
     const pick = d.guesses[0];
     if (pick) { try { d.species = await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`); } catch (e) { if (e.code === "offline") throw e; } }
-    if (canLookup(d)) {
+    if (canLookup(d) && await currentDraft(d)) {
       const q = new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, ...(pick ? { name: pick.scientificName } : {}) });
       try { d.nearby = await api(`/api/nearby?${q}`); } catch (e) { if (e.code === "offline") throw e; notes.push("Nearby records unavailable right now."); }
     }
@@ -389,13 +400,14 @@ const TerraField = (() => {
   async function choose(d, i, name) {
     if (edits.get(d.id)?.writing) await edits.get(d.id).writing;
     if (edits.has(d.id)) return;
+    if (!await currentDraft(d).catch(() => false)) { await reload(); return; }
     if (name) d.guesses = [...d.guesses, { scientificName: name, commonName: "", source: "inat" }], i = d.guesses.length - 1;
     d.chosen = i; delete d.typedName; d.species = null;
     const pick = d.guesses[i];
     d.status = "working"; render();
     try {
       d.species = canAnalyze(d) ? await api(`/api/species?name=${encodeURIComponent(pick.scientificName)}`) : null;
-      if (canLookup(d)) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
+      if (canLookup(d) && await currentDraft(d)) d.nearby = await api(`/api/nearby?${new URLSearchParams({ lat: round1(d.location.lat), lon: round1(d.location.lon), group: d.group, name: pick.scientificName })}`);
     } catch { /* Keep what we have. */ }
     d.nameFromAgent = titleCase(pick.commonName || d.species?.inat?.commonName || pick.scientificName);
     d.writeUp = compose(reviewView(d)); d.status = "ready";
@@ -582,8 +594,18 @@ const TerraField = (() => {
   }
   // Hand a draft to the full Record form for detailed edits; it leaves the inbox when saved.
   let editing = null, editingSource = null, transferring = false;
-  function editInForm(d, card) {
-    if (approving.has(d.id)) return;
+  async function editInForm(d, card) {
+    const before = fieldFormSnapshot(), priorPhoto = previewFile;
+    await edits.get(d.id)?.writing;
+    if (approving.has(d.id) || edits.has(d.id)) return;
+    if (!await currentDraft(d).catch(() => false)) {
+      reportDraft(d.id, "Draft changed or unavailable. Reload before editing.");
+      return;
+    }
+    if (fieldFormSnapshot() !== before || priorPhoto !== previewFile || !card.isConnected || edits.has(d.id)) {
+      reportDraft(d.id, "The form or draft changed. Review it before retrying.");
+      return;
+    }
     editing = d.id;
     editingSource = draftState(d);
     transferring = true;

@@ -65,6 +65,7 @@ const photo = fs.readFileSync(__dirname + '/test-fixtures/gps-sf.jpg');
     assert.equal(await page.inputValue('#field-group-active'), 'fungus');
     await page.selectOption('#field-group-active', 'plant');
     await card(first).locator('.draft-edit').click();
+    await page.waitForFunction(id => TerraField.editingId() === id, first);
     await page.fill('#notes', 'earlier notes');
     await page.evaluate(() => {
       const original = HTMLCanvasElement.prototype.toBlob;
@@ -162,6 +163,7 @@ const photo = fs.readFileSync(__dirname + '/test-fixtures/gps-sf.jpg');
     // Retry after reload must be cleanup-only, not recreate or overwrite the evidence.
     const recovered = await capture(1);
     await card(recovered).locator('.draft-edit').click();
+    await page.waitForFunction(id => TerraField.editingId() === id, recovered);
     await page.fill('#notes','Full form edits survive interrupted cleanup');
     await page.fill('#name','Detailed field record');
     await page.evaluate(() => {

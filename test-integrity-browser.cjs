@@ -112,12 +112,54 @@ test('recover from repeated quota failures without losing unsaved edits', async 
   assert.equal(await a.inputValue('.draft-notes'),'local text');
 });
 
+test('stale discard cannot remove another tab’s newer notes', async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  const b = await tab();
+  await b.waitForSelector('.draft-card.ready');
+  await a.fill('.draft-notes', 'keep this');
+  await settle(a);
+  await b.click('.draft-delete');
+  await b.locator('.draft-status').filter({hasText:'changed'}).waitFor();
+  assert.equal((await drafts(a))[0][1],'keep this');
+});
+
+test('aborted transaction retains text and retries in order', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await a.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(...args) {
+      const req = put.apply(this,args);
+      if (this.name === 'drafts') {
+        IDBObjectStore.prototype.put = put;
+        this.transaction.abort();
+      }
+      return req;
+    };
+  });
+  await a.fill('.draft-notes','interrupted');
+  assert.notEqual((await settle(a))[0][1],'interrupted');
+  assert.match(await a.textContent('.draft-status'),/unsaved/i);
+  await a.click('.draft-retry');
+  await settle(a);
+  await a.evaluate(() => {
+    const input = document.querySelector('.draft-notes');
+    for (const text of ['first','second','last']) {
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+    }
+  });
+  assert.equal((await settle(a))[0][1],'last');
+});
+
 test('private picker never inherits public map tile consent', async t => {
   const { a, capture, tiles } = await setup(t);
   await capture();
   await a.waitForLoadState('networkidle');
   tiles.length = 0;
   await a.click('.draft-edit');
+  await a.waitForFunction(() => Boolean(TerraField.editingId()));
   await a.waitForLoadState('networkidle');
   assert.deepEqual(tiles, []);
   await a.click('#observation-map [data-base="streets"]');

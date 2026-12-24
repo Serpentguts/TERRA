@@ -124,6 +124,7 @@ const SPECIES = { 'Polystichum munitum': { gbif: { key: 5274864, canonicalName: 
     // Edit in the full form instead: the draft moves to the form and leaves the inbox once saved.
     card = page.locator('.draft-card').first();
     await card.locator('.draft-edit').click();
+    await page.waitForFunction(() => Boolean(TerraField.editingId()));
     assert.equal(await page.inputValue('#name'), 'Fly Agaric');
     assert.equal(await page.inputValue('#organism-choice'), 'Mushroom');
     assert.equal(await page.inputValue('#date'), new Date().toLocaleDateString('en-CA'), 'no EXIF date: today');
