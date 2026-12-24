@@ -594,3 +594,71 @@ async function advanceRevision(a) {
     };
   }));
 }
+
+test('unchanged inbox refresh during encoding permits approval', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await a.fill('.draft-notes', 'unchanged');
+  await settle(a);
+  await pauseEvidence(a);
+  await a.evaluate(async () => {
+    const card = document.querySelector('.draft-card');
+    await TerraField.reload();
+    if (card.isConnected) throw Error('Expected a replacement card');
+    window.releasePhoto();
+  });
+  await a.waitForFunction(() => !document.querySelector('.draft-card') ||
+    document.querySelector('.draft-approve')?.disabled === false);
+  const rows = await journal(a);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].notes, 'unchanged');
+  assert.deepEqual(await drafts(a), []);
+  assert.equal(await a.evaluate(async id => (await TerraPhotos.forObservation(id)).length, rows[0].id), 1);
+});
+
+test('stale approval cannot clean a newer receipt but its current owner can', async t => {
+  const { a, tab, capture } = await setup(t);
+  await capture();
+  const b = await tab();
+  await b.waitForSelector('.draft-card.ready');
+  await a.fill('.draft-notes', 'newest');
+  await settle(a);
+  await a.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function(...args) {
+      if (this.name === 'drafts') {
+        IDBObjectStore.prototype.delete = remove;
+        throw Error('interrupted cleanup');
+      }
+      return remove.apply(this, args);
+    };
+  });
+  await a.click('.draft-approve');
+  await a.locator('.draft-status').filter({ hasText: 'cleanup failed' }).waitFor();
+  const saved = await journal(a);
+  assert.equal(saved[0].notes, 'newest');
+  assert.equal(await b.inputValue('.draft-notes'), '');
+  await b.click('.draft-approve');
+  await b.waitForFunction(() => !document.querySelector('.draft-card') ||
+    !!document.querySelector('.draft-status')?.textContent);
+  assert.equal((await drafts(b)).length, 1);
+  assert.match(await b.textContent('.draft-status'), /changed/i);
+  assert.deepEqual(await journal(b), saved);
+  assert.deepEqual(await approveOnce(a), saved[0]);
+  assert.deepEqual(await drafts(a), []);
+});
+
+test('changed replacement card cannot commit the old approval snapshot', async t => {
+  const { a, capture } = await setup(t);
+  await capture();
+  await pauseEvidence(a);
+  await a.evaluate(async () => {
+    await TerraField.reload();
+    document.querySelector('.draft-notes').value = 'different';
+    window.releasePhoto();
+  });
+  await a.locator('.draft-status').filter({ hasText: 'changed during photo storage' }).waitFor();
+  assert.deepEqual(await journal(a), []);
+  assert.equal((await drafts(a)).length, 1);
+  assert.equal(await a.inputValue('.draft-notes'), 'different');
+});

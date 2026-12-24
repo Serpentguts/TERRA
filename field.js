@@ -501,7 +501,7 @@ const TerraField = (() => {
   const receiptMatches = d => d.saveAttempt?.source === draftState(d) &&
     (d.saveAttempt.revision === undefined || d.saveAttempt.revision === revision(d));
   function matchesCard(d, card) {
-    return card.isConnected && card.querySelector(".draft-notes")?.value === (d.notes ?? "") &&
+    return card?.isConnected && card.querySelector(".draft-notes")?.value === (d.notes ?? "") &&
       card.querySelector(".draft-name")?.value === (d.typedName ?? d.nameFromAgent ?? "") &&
       card.querySelector(".draft-group")?.value === d.group &&
       card.querySelector(".draft-privacy")?.value === (d.location ? privacyOf(d) : "hidden");
@@ -556,9 +556,11 @@ const TerraField = (() => {
   }
   // Cleanup-only: confirm the receipt, the exact journal record, and the tagged
   // persisted photo. Never rewrite photos, records, or post again in recovery.
-  async function finishSavedDraft(id) {
+  async function finishSavedDraft(id, expected) {
     const d = await get("drafts", id);
     if (!d) return true;
+    if (expected && (sourceVersion(d) !== sourceVersion(expected) ||
+        d.saveAttempt?.token !== expected.saveAttempt?.token)) throw Error("Draft changed before cleanup");
     const current = TerraJournal.fieldRecord(id);
     if (!await verifiedReceipt(d, current) || !TerraJournal.sameFieldRecord(current, TerraJournal.fieldRecord(id)))
       throw Error("Saved evidence could not be verified");
@@ -576,14 +578,24 @@ const TerraField = (() => {
         if (!stored) { await reload(); return false; }
         const existing = TerraJournal.fieldRecord(d.id);
         if (existing) {
+          // A valid newer receipt does not authorize a stale tab to consume it.
+          if (sourceVersion(stored) !== sourceVersion(d) ||
+              stored.saveAttempt?.token !== d.saveAttempt?.token) {
+            await reload();
+            reportDraft(d.id, "Draft changed in another tab. Review the latest version before cleanup.");
+            return false;
+          }
           if (!await verifiedReceipt(stored, existing)) { reportDraft(d.id, "A journal record with this draft ID already differs, or its evidence cannot be verified. Draft kept; review the journal."); return false; }
-          try { await finishSavedDraft(d.id); }
+          try { await finishSavedDraft(d.id, stored); }
           catch { await reload(); reportDraft(d.id, "Journal and photo saved, but draft cleanup failed. Retry to finish without a second record."); return false; }
           TerraScreens.toast("Saved evidence verified; inbox cleanup complete.", { href: "#journal", label: "View" });
           return true;
         }
-        if (sourceVersion(stored) !== sourceVersion(d) || !matchesCard(d, card)) {
-          if (!edits.has(d.id) && card.isConnected) {
+        // A refresh may rebuild the inbox while this operation awaits storage.
+        // Compare the live controls to the original source, never to a newer draft.
+        const liveCard = cardFor(d.id);
+        if (sourceVersion(stored) !== sourceVersion(d) || !matchesCard(d, liveCard)) {
+          if (!edits.has(d.id) && card?.querySelector(".draft-notes")) {
             const draft = { ...d, notes: card.querySelector(".draft-notes").value,
               typedName: card.querySelector(".draft-name").value };
             edits.set(d.id, { draft, error: "conflict" });
@@ -591,8 +603,8 @@ const TerraField = (() => {
           await reload();
           return false;
         }
-        const name = card.querySelector(".draft-name").value, group = card.querySelector(".draft-group").value;
-        const notes = card.querySelector(".draft-notes").value, privacy = privacyOf(d);
+        const name = liveCard.querySelector(".draft-name").value, group = liveCard.querySelector(".draft-group").value;
+        const notes = liveCard.querySelector(".draft-notes").value, privacy = privacyOf(d);
         const record = toRecord({ ...d, writeUp: reviewWriteUp(d) }, { id: d.id, name, group, notes, privacy, today: today(), GEO: TerraData.GEO, GEO_CELL: TerraData.GEO_CELL });
         if (!TerraJournal.canSaveField(record)) { reportDraft(d.id, "Journal storage is unavailable. Draft kept; review the journal."); return false; }
         let staged;
@@ -600,14 +612,13 @@ const TerraField = (() => {
         catch { reportDraft(d.id, "Photo couldn't be stored. The draft and its photo are kept. Retry approval."); return false; }
         const newer = await get("drafts", d.id);
         if (!newer || !TerraJournal.sameFieldRecord(newer.saveAttempt?.record, record) ||
-            draftState(newer) !== draftState(stored) || newer.saveAttempt.source !== draftState(newer) ||
-            card.querySelector(".draft-name").value !== name || card.querySelector(".draft-group").value !== group ||
-            card.querySelector(".draft-notes").value !== notes) {
+            sourceVersion(newer) !== sourceVersion(stored) || !receiptMatches(newer) ||
+            !matchesCard(stored, cardFor(d.id))) {
           reportDraft(d.id, "The draft changed during photo storage. Newer edits are kept; review and retry.");
           return false;
         }
-        if (!await commitField(staged, record, () => matchesCard(stored, card))) { reportDraft(d.id, "Couldn't save to your journal. The draft and its photo are kept. Retry approval."); return false; }
-        try { await finishSavedDraft(d.id); }
+        if (!await commitField(staged, record, () => matchesCard(stored, cardFor(d.id)))) { reportDraft(d.id, "Couldn't save to your journal. The draft and its photo are kept. Retry approval."); return false; }
+        try { await finishSavedDraft(d.id, staged); }
         catch { await reload(); reportDraft(d.id, "Journal and photo saved, but draft cleanup failed. Retry to finish without a second record."); return false; }
         TerraScreens.toast(`Added “${record.name}” to your journal.`, { href: "#journal", label: "View" });
         if (post) await postToInat(record);
