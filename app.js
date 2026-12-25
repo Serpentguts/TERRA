@@ -4,7 +4,7 @@
 // and deletion timestamps are preserved in storage/backups. Photos are never saved.
 const STORAGE_KEY = "terra.observations.v1";
 // Keep legacy fungus/other keys readable in existing version-1 journals and backups.
-const categories = { plant: "Plant", fungus: "Mushroom", insect: "Insect", mammal: "Mammal", bird: "Bird", fish: "Fish", reptile: "Reptile", other: "Other" };
+const categories = { plant: "Plant", fungus: "Mushroom", reptile: "Reptile", insect: "Insect", fish: "Fish", microorganism: "Microorganism", mammal: "Mammal", bird: "Bird", other: "Other" };
 const privacyLabels = { hidden: "Hidden", approximate: "Approximate", exact: "Exact" };
 const form = document.querySelector("#observation-form");
 const organismChoice = document.querySelector("#organism-choice");
@@ -46,7 +46,8 @@ let activeChoice = -1;
 let observations = [];
 let storageReady = false;
 let previewUrl = null;
-// Retry identity is in memory only; never persist workflow bookkeeping.
+let previewFile = null;
+// Reuse the same record on project retries. Photo recovery also survives reload.
 let pendingDiscovery = null;
 const projectObservation = document.querySelector("#project-observation");
 const discoveryProject = document.querySelector("#discovery-project");
@@ -108,6 +109,7 @@ document.addEventListener("terra:prefill-discovery", event => {
       !Object.hasOwn(categories, draft.type) || (draft.date && !TerraData.observationDate(draft.date)) ||
       !Array.isArray(draft.files) || !draft.files.length || draft.files.length > 6 ||
       draft.files.some(file => !(file instanceof File) || !file.type.startsWith("image/") || !file.size || file.size > 10 * 1024 * 1024)) return;
+  if (typeof TerraField !== "undefined") TerraField.cancelEdit();
   clearPreview();
   // A confirmed transfer targets the new draft, not a previously selected saved record.
   projectObservation.value = "";
@@ -125,7 +127,7 @@ document.addEventListener("terra:prefill-discovery", event => {
     const card = element("li", "identify-photo");
     const img = element("img");
     const url = URL.createObjectURL(file);
-    const image = { img, url };
+    const image = { img, url, file };
     img.alt = `Temporary discovery preview: ${file.name}`;
     img.onerror = () => {
       img.onerror = null;
@@ -142,7 +144,7 @@ document.addEventListener("terra:prefill-discovery", event => {
     img.src = url;
   }
   discoveryImageWrap.hidden = false;
-  transferStatus.textContent = "Draft prefilled only. Review name, date, group, temporary images/location, notes and privacy, then Save separately. Images and location detail are not saved or exported. Nothing sent to iNaturalist.";
+  transferStatus.textContent = "Draft prefilled only. Review name, date, group, temporary images/location, notes and privacy, then Save separately. Transferred photos are saved with the observation only if “Save photos” stays checked; location detail is not saved or exported. Nothing sent to iNaturalist.";
   nameInput.focus();
 });
 
@@ -295,7 +297,12 @@ function load() {
 function persist(next, errorElement = formError) {
   try {
     const retained = TerraData.retain(next);
+    // Records that just expired from Trash take their photos with them.
+    const expired = next.filter(r => !retained.includes(r)).map(r => r.id);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(retained));
+    if (expired.length && typeof TerraPhotos !== "undefined") TerraPhotos.remove(expired).catch(() => {
+      status.textContent = "Some expired photos could not be removed from this browser.";
+    });
     observations = retained;
     showError(errorElement, "");
     return true;
@@ -310,6 +317,26 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// "Are you sure?" for deleting, as an in-app dialog (Cancel is the default). Resolves true to delete.
+function confirmDelete(name) {
+  const dialog = document.querySelector("#delete-confirm");
+  if (!dialog || typeof dialog.showModal !== "function") return Promise.resolve(window.confirm(`Delete “${name}”? It moves to Trash for 3 days, then it's gone for good.`));
+  dialog.querySelector("#delete-confirm-name").textContent = `“${name}”`;
+  dialog.returnValue = "";
+  dialog.showModal();
+  dialog.querySelector("#delete-confirm-no").focus();
+  return new Promise(resolve => dialog.addEventListener("close", () => resolve(dialog.returnValue === "delete"), { once: true }));
+}
+
+function publicationKey(id) { return "terra.inat.receipt.v1." + id; }
+function retryPhotos(observation) {
+  try {
+    const receipt = JSON.parse(localStorage.getItem(publicationKey(observation.id)));
+    return window.TERRA_INAT_LIVE === true && receipt?.id === observation.inat?.id &&
+      Boolean(receipt && receipt.uploaded < receipt.total);
+  } catch { return false; }
 }
 
 function render() {
@@ -330,11 +357,19 @@ function render() {
     meta.append(element("span", "category", categories[observation.type]), date);
     card.append(meta, element("h3", "", observation.name));
     card.append(element("p", "card-notes", observation.notes || "No field notes added."));
-    // Version-1 records contain no identification evidence. A manual name or
-    // fixed photo-demo selection must never imply AI, community or expert review.
+    if (observation.taxon) card.append(element("p", "card-taxon", observation.taxon.scientificName));
+    if (observation.agent) {
+      const write = element("details", "card-agent");
+      write.append(element("summary", "", "Agent write-up"), element("p", "", observation.agent.summary));
+      card.append(write);
+    }
+    // A manual name or an agent suggestion must never imply community or expert review.
     const provenance = element("details", "identification-history");
     provenance.append(element("summary", "", "Identification provenance"));
-    provenance.append(element("p", "", "No identification history yet"));
+    const t = observation.taxon, sources = { plantnet: "Pl@ntNet photo ID", inat: "iNaturalist photo ID", gbif: "a GBIF name match", manual: "you" };
+    provenance.append(element("p", "", t
+      ? `Suggested by ${sources[t.source]}${typeof t.score === "number" ? ` (${Math.round(t.score * 100)}% confidence)` : ""} and chosen by you${t.gbifKey ? `; matched to GBIF species ${t.gbifKey}` : ""}. Not yet reviewed by the community or experts.`
+      : "No identification history yet"));
     card.append(provenance);
     const share = element("a", "text-button", "Share / prepare · local demo");
     share.href = "#feed-post-title";
@@ -342,12 +377,22 @@ function render() {
     share.setAttribute("aria-label", `Share or prepare saved observation: ${observation.name} (local demo)`);
     card.append(share);
     const bottom = element("div", "card-bottom");
-    const remove = element("button", "text-button", "🗑 Delete");
+    // Delete sits behind the card's options (gear) button and then asks to confirm, so it's hard to
+    // hit by accident. It moves the record to Trash (restorable for 3 days), never straight out.
+    const gear = element("button", "card-options");
+    gear.type = "button";
+    gear.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';
+    gear.setAttribute("aria-label", `Options for ${observation.name}`);
+    gear.setAttribute("aria-expanded", "false");
+    const menu = element("div", "card-menu");
+    menu.hidden = true;
+    gear.addEventListener("click", () => { menu.hidden = !menu.hidden; gear.setAttribute("aria-expanded", String(!menu.hidden)); });
+    const remove = element("button", "text-button danger-text", "🗑 Delete observation…");
     remove.type = "button";
     remove.disabled = !storageReady;
     remove.setAttribute("aria-label", `Delete observation: ${observation.name}`);
-    remove.addEventListener("click", () => {
-      if (!window.confirm(`Move “${observation.name}” to Trash? Restore it within 3 days. After that it is permanently removed on the next successful journal change.`)) return;
+    remove.addEventListener("click", async () => {
+      if (!await confirmDelete(observation.name)) { gear.focus(); return; }
       // Read again so another tab's latest entries are not overwritten.
       load();
       if (!storageReady) return;
@@ -357,8 +402,38 @@ function render() {
         exportButton.disabled ? document.querySelector("#name").focus() : exportButton.focus();
       }
     });
-    bottom.append(element("small", "", `Privacy: ${privacyLabels[observation.privacy]} · ${observation.location ? (observation.privacy === "hidden" ? "Location withheld" : observation.privacy === "approximate" ? "Coarse local region only" : "Local schematic pin") : "Legacy record: no location saved"}`), remove);
-    card.append(bottom);
+    menu.append(remove);
+    bottom.append(element("small", "", `Privacy: ${privacyLabels[observation.privacy]} · ${observation.location ? (observation.privacy === "hidden" ? "Location withheld" : observation.privacy === "approximate" ? "Coarse local region only" : "Local schematic pin") : "Legacy record: no location saved"}`), gear);
+    card.append(bottom, menu);
+    // iNaturalist: a link once posted, or a button to post (after the card's other controls).
+    if (!observation.deletedAt) {
+      if (observation.inat) {
+        const link = element("a", "card-inat", "On iNaturalist ↗");
+        link.href = observation.inat.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+        card.append(link);
+      }
+      const partial = retryPhotos(observation);
+      if (!observation.inat || partial) {
+        // The initial journal render precedes field.js. Resolve the helper on click, so saved
+        // observations (including restored legacy records) retain their preview button on reload.
+        const caption = partial ? "Retry photos on iNaturalist" : "Post to iNaturalist";
+        const post = element("button", "text-button card-inat-post", caption);
+        post.type = "button";
+        post.addEventListener("click", async () => {
+          if (typeof TerraField === "undefined") {
+            status.textContent = "iNaturalist preview is unavailable. Reload TERRA to try again.";
+            return;
+          }
+          post.disabled = true;
+          post.textContent = "Posting…";
+          if (!(await TerraField.postToInat(observation))) {
+            post.disabled = false;
+            post.textContent = caption;
+          }
+        });
+        card.append(post);
+      }
+    }
     list.append(card);
   }
   refreshProjectAction();
@@ -395,14 +470,18 @@ function clearPreview() {
   clearDiscoveryImages();
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
+  previewFile = null;
   preview.removeAttribute("src");
   previewWrap.hidden = true;
   photoInput.value = "";
   showError(photoError, "");
+  document.dispatchEvent(new CustomEvent("terra:photo-cleared"));
 }
 
 photoInput.addEventListener("change", () => {
   const file = photoInput.files[0];
+  const fromField = typeof TerraField !== "undefined" && TerraField.isTransferring();
+  if (!fromField && typeof TerraField !== "undefined") TerraField.cancelEdit();
   clearPreview();
   if (!file) return;
   if (!file.type.startsWith("image/") || file.size > 10 * 1024 * 1024) {
@@ -410,75 +489,278 @@ photoInput.addEventListener("change", () => {
     return;
   }
   previewUrl = URL.createObjectURL(file);
+  previewFile = file; // Kept for saving: the file input itself is cleared above.
   preview.src = previewUrl;
   previewWrap.hidden = false;
+  document.dispatchEvent(new CustomEvent("terra:photo-previewed", { detail: { file, fromField } }));
 });
 preview.addEventListener("error", () => {
+  if (typeof TerraField !== "undefined") TerraField.cancelEdit();
   clearPreview();
   showError(photoError, "This image could not be previewed. Try a JPEG, PNG, or another supported image.");
 });
-document.querySelector("#remove-photo").addEventListener("click", clearPreview);
+document.querySelector("#remove-photo").addEventListener("click", () => {
+  if (typeof TerraField !== "undefined") TerraField.cancelEdit();
+  clearPreview();
+});
 window.addEventListener("pagehide", clearPreview);
 
-function saveDiscovery(withProject = false) {
-  showError(formError, "");
-  const data = new FormData(form);
-  const observation = {
-    id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    type: Object.keys(categories).find(key => categories[key].toLowerCase() === data.get("type").trim().toLowerCase()),
-    name: data.get("name").trim() || "Unknown",
-    notes: data.get("notes").trim(),
-    date: data.get("date"),
-    privacy: data.get("privacy")
-  };
-  const location = TerraMaps.observation.read();
-  if (location) observation.location = location;
-  if (!validObservation(observation) || !TerraData.observationDate(observation.date) || !location) {
-    showError(formError, "Check the fields: date must be today or earlier, and a map location selection is required for the chosen privacy tier.");
-    return;
-  }
-  // Check scope before creating a record, then recheck before writing membership.
-  if (withProject) {
-    try { projectMembership(observation); }
-    catch (error) { showError(formError, `Nothing added. ${error.message}`); return; }
-  }
-  load();
-  if (!storageReady) return;
-  const fingerprintOf = ({ id, ...fields }) => JSON.stringify(fields);
-  const fingerprint = fingerprintOf(observation);
-  const previous = pendingDiscovery && observations.find(r => r.id === pendingDiscovery.id);
-  if (previous && pendingDiscovery.fingerprint === fingerprint && fingerprintOf(previous) === fingerprint) {
-    observation.id = previous.id;
-  } else {
-    if (!persist([observation, ...observations])) return;
-    pendingDiscovery = { id: observation.id, fingerprint };
-  }
-  if (withProject) {
-    try { projectMembership(observation, true); }
-    catch (error) {
-      render();
-      showError(formError, `Observation saved in the local journal, but project add failed. Retry Add with this unchanged draft to reuse the same record, or select it from saved observations. ${error.message}`);
+let savingDiscovery = false;
+const fieldFormSnapshot = () => JSON.stringify({
+  fields: [...new FormData(form)],
+  location: TerraMaps.observation.read(),
+  taxon: typeof TerraAgent !== "undefined" ? TerraAgent.taxonFor(document.querySelector("#name").value.trim() || "Unknown") : null,
+  savePhotos: document.querySelector("#save-photos").checked,
+  project: discoveryProject.value, projectObservation: projectObservation.value
+});
+async function saveDiscovery(withProject = false) {
+  if (savingDiscovery) return;
+  savingDiscovery = true;
+  form.setAttribute("aria-busy", "true");
+  const fieldDraftId = typeof TerraField !== "undefined" ? TerraField.editingId() : null;
+  try {
+    if (fieldDraftId) {
+      await TerraField.withDraftOperation(fieldDraftId, () => saveDiscoveryLocked(withProject, fieldDraftId),
+        () => showError(formError, "This field draft is busy in another save or tab. Retry when it finishes."));
+    } else await saveDiscoveryLocked(withProject, null);
+  } catch {
+    showError(formError, "The save could not be completed. Your form and field draft are kept. Review the journal before retrying.");
+  } finally { savingDiscovery = false; form.removeAttribute("aria-busy"); }
+}
+async function saveDiscoveryLocked(withProject, fieldDraftId) {
+    if (fieldDraftId && TerraField.editingId() !== fieldDraftId) return;
+    showError(formError, "");
+    const data = new FormData(form);
+    const observation = {
+      id: fieldDraftId ?? (typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`),
+      type: Object.keys(categories).find(key => categories[key].toLowerCase() === data.get("type").trim().toLowerCase()),
+      name: data.get("name").trim() || "Unknown",
+      notes: data.get("notes").trim(),
+      date: data.get("date"),
+      privacy: data.get("privacy")
+    };
+    // Keep the agent's identification only if the name is still the one it filled in.
+    const taxon = typeof TerraAgent !== "undefined" ? TerraAgent.taxonFor(observation.name) : null;
+    if (taxon) observation.taxon = taxon;
+    // A hidden field draft intentionally has no map point to select.
+    const location = fieldDraftId && observation.privacy === "hidden"
+      ? { version: 1, space: TerraData.GEO, kind: "withheld" } : TerraMaps.observation.read();
+    if (location) observation.location = location;
+    if (!validObservation(observation) || !TerraData.observationDate(observation.date) || !location) {
+      showError(formError, "Check the fields: date must be today or earlier, and a map location selection is required for the chosen privacy tier.");
       return;
     }
-  }
-  pendingDiscovery = null;
-  const targetProject = discoveryProject.value;
-  form.reset();
-  TerraLocation.sync("discovery");
-  TerraMaps.resetObservation();
-  discoveryProject.value = targetProject;
-  dateInput.value = today();
-  syncDate();
-  closeSuggestions();
-  nameStatus.textContent = "";
-  clearPreview();
-  transferStatus.textContent = "";
-  render();
-  projectObservation.value = observation.id;
-  status.textContent = `Saved “${observation.name}” to the local journal in this browser.${withProject ? " Added to the selected TERRA project." : ""} Nothing was published to iNaturalist. Image previews are not saved.`;
-  document.querySelector("#name").focus();
+    // Check scope before creating a record, then recheck before writing membership.
+    if (withProject) {
+      try { projectMembership(observation); }
+      catch (error) { showError(formError, `Nothing added. ${error.message}`); return; }
+    }
+    const fieldSnapshot = fieldFormSnapshot();
+    load();
+    if (!storageReady) return;
+    const fingerprintOf = ({ id, ...fields }) => JSON.stringify(fields);
+    const fingerprint = fingerprintOf(observation);
+    let fieldPhotoCount = 0, stagedField;
+    const photoFiles = document.querySelector("#save-photos").checked
+      ? [...(previewUrl && previewFile ? [previewFile] : []), ...discoveryImages.map(image => image.file).filter(Boolean)]
+      : [];
+    if (photoFiles.length) status.textContent = "Saving photos…";
+    if (fieldDraftId) {
+      if (!previewFile || !photoFiles.length) {
+        showError(formError, "Keep the field photo selected and Save photos enabled. To save a separate record, remove the field photo; the original draft stays in the inbox.");
+        return;
+      }
+      if (!TerraJournal.canSaveField(observation)) {
+        showError(formError, "The existing journal record differs or storage is unavailable. The original field draft remains in the inbox.");
+        return;
+      }
+      try {
+        stagedField = await TerraField.stageField(observation, photoFiles);
+        fieldPhotoCount = 1;
+        if (fieldPhotoCount !== Math.min(photoFiles.length, TerraPhotos.MAX_PER_OBSERVATION)) throw Error("Missing photo");
+      } catch {
+        showError(formError, "Photo couldn't be stored. The original field draft and its photo are kept. Retry Save.");
+        return;
+      }
+      // Compare all current form values, the selected privacy/map, taxon and project,
+      // not just the photo identity. Never commit the old snapshot or reset newer edits.
+      if (TerraField.editingId() !== fieldDraftId || previewFile !== photoFiles[0] || fieldFormSnapshot() !== fieldSnapshot) {
+        showError(formError, "The field edit changed during photo storage. Your latest form edits and original draft are kept. Review and press Save again.");
+        return;
+      }
+      if (!await TerraField.commitField(stagedField, observation, () =>
+        TerraField.editingId() === fieldDraftId && previewFile === photoFiles[0] &&
+        fieldFormSnapshot() === fieldSnapshot).catch(() => false)) {
+        showError(formError, "Journal save failed. The original field draft and photo are kept. Retry Save.");
+        return;
+      }
+    } else {
+      const retry = pendingDiscovery?.fingerprint === fingerprint &&
+        pendingDiscovery.files.length === photoFiles.length &&
+        photoFiles.every((file, i) => file === pendingDiscovery.files[i]);
+      if (retry) observation.id = pendingDiscovery.id;
+      if (photoFiles.length) {
+        const unchanged = () => !TerraField.editingId() && fieldFormSnapshot() === fieldSnapshot &&
+          (previewFile ? [previewFile] : []).concat(discoveryImages.map(image => image.file))
+            .every((file, i) => photoFiles[i] === file) &&
+          photoFiles.length === Number(Boolean(previewFile)) + discoveryImages.length;
+        try {
+          if (!retry) {
+            await TerraPhotos.save(observation.id, photoFiles, null, observation);
+            pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
+          }
+          await commitPhotoRecord(observation, photoFiles.length, { unchanged });
+        } catch {
+          showError(formError, "Could not confirm the record and photos were saved. Keep your originals and retry. Your form is still here; check Journal for unfinished saves.");
+          showPendingSaves();
+          return;
+        }
+        finishPhotoSave(observation.id);
+        if (!unchanged()) {
+          showError(formError, "The earlier record and photos were saved. Your newer edits are kept.");
+          return;
+        }
+      } else {
+        const existing = observations.find(r => r.id === observation.id);
+        if (existing && !TerraJournal.sameFieldRecord(existing, observation)) {
+          showError(formError, "The saved record changed. Review the journal before retrying.");
+          return;
+        }
+        if (!existing && !persist([observation, ...observations])) return;
+      }
+      pendingDiscovery = { id: observation.id, fingerprint, files: photoFiles };
+    }
+    if (withProject) {
+      try { projectMembership(observation, true); }
+      catch (error) {
+        render();
+        showError(formError, `Observation saved in the local journal, but project add failed. Retry Add with this unchanged draft to reuse the same record, or select it from saved observations. ${error.message}`);
+        return;
+      }
+    }
+    pendingDiscovery = null;
+    const targetProject = discoveryProject.value;
+    form.reset();
+    TerraLocation.sync("discovery");
+    TerraMaps.resetObservation();
+    discoveryProject.value = targetProject;
+    dateInput.value = today();
+    syncDate();
+    closeSuggestions();
+    nameStatus.textContent = "";
+    clearPreview();
+    if (typeof TerraAgent !== "undefined") TerraAgent.reset();
+    transferStatus.textContent = "";
+    render();
+    projectObservation.value = observation.id;
+    status.textContent = `Saved “${observation.name}” to the local journal in this browser.${withProject ? " Added to the selected TERRA project." : ""} Nothing was published to iNaturalist.${fieldPhotoCount ? ` Saved with ${fieldPhotoCount} photo(s) in this browser.` : photoFiles.length ? ` Saved with ${photoFiles.length} photo${photoFiles.length === 1 ? "" : "s"} in this browser.` : " No photo saved."}`;
+    document.dispatchEvent(new CustomEvent("terra:observation-saved", { detail: { name: observation.name, fieldDraftId, evidenceSaved: fieldPhotoCount } }));
+    document.querySelector("#name").focus();
+    // The form reset is synchronous with the verified journal commit; subsequent
+    // cleanup cannot clear any new form edits. Keep the receipt if cleanup fails.
+    if (fieldDraftId) {
+      TerraField.cancelEdit(true);
+      try {
+        await TerraField.finishSavedDraft(fieldDraftId, stagedField);
+        document.querySelector("#field-status").textContent = "Record and photo saved; inbox cleanup complete.";
+      }
+      catch { document.querySelector("#field-status").textContent = "Record and photo saved, but draft cleanup failed. Finish saved draft cleanup in the inbox."; await TerraField.reload(); }
+    }
 }
 form.addEventListener("submit", event => { event.preventDefault(); saveDiscovery(); });
+// For other parts of TERRA (field sessions, iNaturalist posting): add or update a journal record
+// through the same validation and storage as the form.
+// Compare normalized records independently of property insertion order.
+const stableRecord = record => JSON.stringify(TerraData.pick(record), (_, value) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+const fieldRecordMatches = (existing, record) => !existing || stableRecord(existing) === stableRecord(record);
+const TerraJournal = Object.freeze({
+  fieldRecord(id) { return readObservations().find(r => r.id === id) ?? null; },
+  sameFieldRecord(a, b) { return Boolean(a && b && validObservation(a) && validObservation(b) && stableRecord(a) === stableRecord(b)); },
+  canSaveField(record) {
+    load();
+    return storageReady && validObservation(record) && fieldRecordMatches(observations.find(r => r.id === record.id), record);
+  },
+  saveField(record) {
+    if (!TerraJournal.canSaveField(record)) return false;
+    if (observations.some(r => r.id === record.id)) return true;
+    if (!persist([record, ...observations], storageError)) return false;
+    render();
+    return true;
+  },
+  add(record) {
+    load();
+    if (!storageReady || !validObservation(record) || observations.some(r => r.id === record.id)) return false;
+    if (!persist([record, ...observations], storageError)) return false;
+    render();
+    return true;
+  },
+  update(id, fields) {
+    load();
+    const current = observations.find(r => r.id === id);
+    if (!storageReady || !current) return false;
+    const next = { ...current, ...fields };
+    if (!validObservation(next)) return false;
+    if (!persist(observations.map(r => r.id === id ? next : r), storageError)) return false;
+    render();
+    return true;
+  }
+});
+function checkEvidence(record, count, photos, requireReceipt) {
+  if (!count || photos.length !== count || photos.some((row, i) =>
+    row.id !== `${record.id}:${i}` || row.index !== i || !row.full?.size || !row.thumb?.size || row.fieldAttempt))
+    throw Error("Incomplete photos");
+  const receipt = photos[0].pending;
+  if ((requireReceipt && !receipt) || (receipt &&
+    (receipt.count !== count || !TerraJournal.sameFieldRecord(receipt.record, record))))
+    throw Error("Missing or changed receipt");
+}
+async function commitPhotoRecord(record, count, { recovery = false, unchanged = () => true } = {}) {
+  await TerraPhotos.commitSave(record.id, photos => {
+    // An ordinary retry may reuse a matching journal record, but cannot recreate
+    // a deleted record from orphaned photos. Recovery always requires a live receipt.
+    const existing = TerraJournal.fieldRecord(record.id);
+    checkEvidence(record, count, photos, recovery || !existing);
+    if (!unchanged()) throw Error("Form changed");
+    if (!TerraJournal.saveField(record)) throw Error("Journal unavailable or changed");
+  });
+}
+function finishPhotoSave(id) {
+  document.querySelectorAll(".recover-observation").forEach(button => {
+    if (button.dataset.id === id) button.remove();
+  });
+}
+async function showPendingSaves() {
+  const container = document.querySelector("#pending-saves");
+  try {
+    const pending = await TerraPhotos.pendingSaves();
+    container.replaceChildren();
+    for (const { record, count } of pending) {
+      if (!validObservation(record) || TerraJournal.fieldRecord(record.id)) continue;
+      const button = element("button", "secondary-button recover-observation",
+        `Recover unfinished save: ${record.name} · ${record.date} · ${record.privacy} · ${count} photo(s)`);
+      button.type = "button";
+      button.dataset.id = record.id;
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await commitPhotoRecord(record, count, { recovery: true });
+          finishPhotoSave(record.id);
+          status.textContent = "Observation and photos recovered. Add to a project separately if needed.";
+        } catch {
+          button.disabled = false;
+          status.textContent = "Could not recover this record. Check storage and the existing journal before retrying.";
+        }
+      });
+      container.append(button);
+    }
+  } catch {
+    container.textContent = "Photo recovery unavailable. Check browser storage permissions.";
+  }
+}
+showPendingSaves();
+
 addProjectButton.addEventListener("click", () => {
   showError(formError, "");
   if (!projectObservation.value) {
@@ -502,7 +784,7 @@ exportButton.addEventListener("click", () => {
   try {
     const exported = {
       format: "terra-observations", version: 1, exportedAt: new Date().toISOString(),
-      notice: "Browser-only journal. May include versioned local schematic locations and 3-day Trash timestamps. No photos or real geographic coordinates. Keep private; do not downgrade to older builds that discard optional fields.",
+      notice: "TERRA journal backup. Restore it with Journal → Restore. May include real GPS coordinates (observations saved with Exact location), coarse location areas, notes, agent write-ups, iNaturalist links and 3-day Trash timestamps. Photos are not included. Keep this file private; do not downgrade to older builds that discard optional fields.",
       observations: TerraData.retain(observations)
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }));
