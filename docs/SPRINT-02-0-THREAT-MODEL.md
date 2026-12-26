@@ -1,4 +1,4 @@
-# Sprint 02.0 | Threat model and security gate
+# Sprint 02.0.1 | Threat model and security gate
 
 Read with the [architecture](SPRINT-02-0-ARCHITECTURE.md) and [acceptance plan](SPRINT-02-0-CONTRACTS.md). All controls below are requirements for proposed features. This document does not attest to production security.
 
@@ -36,6 +36,31 @@ High means plausible disclosure, irreversible loss, unauthorized access or inval
 | T11 High | Misconfigured assets, debugging or telemetry exposes secrets | Keep explicit asset allowlist. Separate runtime and migration roles. Disable debug. Redact before collection. Audit exceptional access. | Test metadata, configs, source files and unlisted paths are unavailable. Synthetic secrets never appear in errors, logs or traces. |
 | T12 High | Migration or restore overwrites legacy owners or re-exposes withdrawn data | Expand first, never guess identity. Reconcile counts, hold unmatched rows, restore in isolation, replay restrictions before reopening. | Extension objects survive. Application drift detected. Ambiguous ownership stays inaccessible. Restored withdrawn locations cannot be read. |
 | T13 Medium | Unbounded queries or jobs exhaust shared resources | Per-account and per-origin budgets, bounded pagination, statement timeouts, queue limits and emergency kill switches. | Enforce 413/429 responses, bounded retries and backpressure. Failures preserve local capture and independent privacy restriction capacity. |
+| T14 High | A valid location grant is substituted or replayed | Server-bound one-use transaction terms and atomic consumption. Count mismatches without recording points. | A14 |
+| T15 High | Session or privilege revoked between authorization and persistence | Shared authority guards, exclusive revocation, generation and expiry recheck. Observe denied stale generations. | A15 |
+| T16 High | Restoring an old backup resurrects hidden or withdrawn records | Independent durable restriction markers, sequence gates, fail-closed restore and operator release. | A16 |
+| T17 High | A shared cookie, cached page or offline queue crosses accounts | Origin separation, volatile account views, explicit workspace context, switch fencing. | A17 |
+| T18 High | A media worker deletes live evidence or links an unverified generation | Versioned asset transitions, leases, deletion fence, recoverable holds and generation checks. | A18 |
+| T19 High | Ambiguous commit triggers duplicates or exposes old data via receipts | Actor/workspace key uniqueness, minimal receipts, tombstones and reconciliation. | A19 |
+| T20 High | Credential holder appoints self or accesses unconsented evidence | Separate certifier, coordinator, owner confirmation and independent reviewer. Recheck at delivery and decision. | A20 |
+| T21 High | Wrong HTTP validator permits an obsolete scientific decision | Resource-specific strong validators plus locked O, A and S comparisons. | A21 |
+| T22 High | Unreviewed identity dependency or bespoke token processing enters the trust boundary | Separate dependency review, approved protocol libraries only, no blockchain or custom cryptographic code. | A22 |
+
+## Deterministic acceptance specification
+
+These are proposed test oracles. None has been executed as an application test in 02.0.1. Use fixed synthetic principals, two isolated tabs sharing a session where required, controlled clocks, two database connections, barrier-controlled worker pauses and disposable fake stores. Run both orderings without sleeps or increased timeouts. Assert response, durable rows, media generation, audit events, emitted requests and absence of unintended effects.
+
+| Case | Controlled interleaving | Required result |
+|---|---|---|
+| A14 | Approve point (12.50000,45.00000) for O=7. Vary longitude by one unit, swap axes, or change purpose, transaction key, actor, destination, session, revision or consent lifetime independently. Race two identical valid submissions. Abort once before commit. | Each changed intent denied, zero changed points. Equivalent decimal spelling under the same declared precision accepted. Rollback leaves no receipt or consumption. Concurrent authorized retry produces one consumption and one committed write. No point in diagnostics. |
+| A15 | Pause a request after middleware. Revoke session, principal or grant first, then resume. Reverse the order with the writer holding the guard. Advance the fake clock past expiry while waiting. | Revocation first denies without mutation. Writer first finishes before revocation acknowledgment. Expired waiter denied. A queued read or next media chunk cannot use the old generation. No locks held over remote work. |
+| A16 | Snapshot exact O=7. Hide one record and withdraw another. Lose the primary and outbox. Restore the snapshot with independent history. Crash separately after marker, fence, append and finalization. Remove one sequence, then advance tail during release. | No private reads or jobs before catch-up. Missing sequence or changed tail blocks release. Unresolved marker suppresses disclosure. Complete replay twice yields identical state, no exact point or resurrected item. Old grants, exports and imports stay fenced. |
+| A17 | Buffer A's note and upload in one tab. Switch to B in another. Deliver A's response late, restore a suspended page, replay A's request with B's cookie and disconnect during logout. | B never sees A's data, stale context denied, no upload, no durable account cache. Offline logout remains locked until confirmed. Legacy local rows and photos byte-identical. |
+| A18 | Crash after object write before metadata and after delete before acknowledgment. Race ready-to-linked and ready-to-deleting under both lock orders. Substitute a different generation or add a hold. | Orphan remains private. Exactly one transition wins. A live link prevents deletion. A deletion fence prevents attachment. Retry targets only the claimed generation. Hold or mismatch preserves bytes. |
+| A19 | Submit four equivalent creates under one key. Drop success reply. Repeat on another route and query from another workspace. Advance past 90 days. Simulate a 404 while the first transaction is uncommitted. | One observation and committed result. Same-scope changed intent returns 409, foreign lookup 404. Retired key cannot create. Unknown outcome never causes a new key or stale payload disclosure. |
+| A20 | Try owner, collector, conflicted reviewer, self-certifier, out-of-method specialist and expired credentials. Reassign after confirmation. Revoke consent between evidence read and decision. | No unauthorized access or decision, no automatic reassignment consent or award. A qualified unrelated reviewer can see only named derivatives during the grant and record one reasoned decision. |
+| A21 | Start O=7, A=3, S=2. Use an observation tag on the decision target, omit If-Match, try a weak tag and race two assignments on S=2. Change O separately before decision. | Wrong or weak tag 412, omitted 428, conflicting counters with valid tag 409. At most one S=3. Decision does not advance O. A stale authorized view fails 412 and revoked access fails before version disclosure. No stale XP. |
+| A22 | Inspect a proposed library change and dependency inventory against a pinned approved list. Use a fake provider for issuer, audience, state, nonce, expiry and replay negatives. | Missing review or unapproved transitive dependencies block adoption. All invalid fixtures denied. No live provider, handmade token verification or blockchain package. |
 
 ## Required security profile
 
@@ -45,7 +70,7 @@ High means plausible disclosure, irreversible loss, unauthorized access or inval
 
 **Server.** Apply [per-request authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) in services as well as routes. Parameterize SQLAlchemy statements. Allowlist model fields, media types and sort keys. Bound account actions, bytes, DB time and outbound calls. The existing 34 MiB global Flask cap is insufficient as a per-endpoint policy. Enforce streaming limits at ingress and service. Use [OWASP upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) for layered validation. No public storage bucket or inline rendering of uploaded active content.
 
-**Operations.** Isolate migration credentials from application and worker roles. Require managed transport and storage protection, including backups. Keep secrets in approved runtime configuration outside the served tree. No new cryptographic dependency. Review dependency versions, maintain a reproducible build and rerun negative fixtures for changes. Never use real journal data in CI.
+**Operations.** Isolate migration credentials from application and worker roles. Require managed transport and storage protection, including backups. Keep secrets in approved runtime configuration outside the served tree. Permit separately reviewed, maintained authentication libraries under the architecture's dependency policy. Require a reproducible build and negative fixtures for changes. Never use real journal data in CI.
 
 ## Detection, containment and release decision
 
