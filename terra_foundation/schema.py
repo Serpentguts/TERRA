@@ -2,6 +2,9 @@
 import sqlalchemy as sa
 from geoalchemy2 import Geometry
 
+from .bindings_v1 import define as define_bindings
+from .identity_v1 import define as define_identity
+
 metadata = sa.MetaData()
 observations = sa.Table(
     "observations", metadata,
@@ -55,3 +58,8 @@ rewards = sa.Table(
     sa.UniqueConstraint("observation_id", "policy_version", name="uq_reward_observation_policy"),
     sa.CheckConstraint("xp > 0", name="ck_reward_positive_xp"),
 )
+
+define_identity(metadata)
+define_bindings(metadata)
+metadata.tables["identity_sessions"].append_column(
+    sa.Column("discard_until", sa.DateTime(timezone=True), nullable=True))
