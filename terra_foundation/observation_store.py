@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID, uuid4
 
+import psycopg
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
@@ -22,6 +23,24 @@ WINDOW = timedelta(days=90)
 GROUPS = frozenset(("plant", "fungus", "animal", "insect", "bird", "microorganism", "other"))
 PURPOSE = "private-observation"
 DESTINATION = "terra-owner-store-v1"
+_RETRYABLE_ABORTS = frozenset(("55P03", "40001", "40P01"))
+
+
+class StorageFailure(Exception):
+    """Safe diagnostic. Never forward driver messages, parameters or SQL."""
+
+    def __init__(self, *, sqlstate=None, uncertain=False):
+        self.sqlstate = sqlstate if sqlstate in _RETRYABLE_ABORTS else None
+        self.uncertain = uncertain
+        self.retryable = not uncertain and self.sqlstate is not None
+        super().__init__("Reconcile operation receipt" if uncertain else "Observation storage failed")
+
+
+def _failure(error, committing):
+    # Only these PostgreSQL states establish a transient abort of this transaction.
+    # A lost COMMIT acknowledgement requires lookup, never automatic resubmission.
+    state = getattr(getattr(error, "orig", error), "sqlstate", None)
+    return StorageFailure(sqlstate=state, uncertain=committing and state not in _RETRYABLE_ABORTS)
 
 
 class Conflict(Exception):
@@ -242,19 +261,34 @@ class Store:
                 auth.sessions.c.lookup == auth._digest(request.token)))
             return auth.Resource(request.workspace, request.workspace, actor)
 
+        committing = False
         try:
-            with self.engine.begin() as c:
-                actor, _ = auth._authorize(c, request, self.origin, action, resource, renew=False)
-                result, outcome = work(c, actor)
-                # Recheck time limits after lock waits, before success and idle renewal.
-                auth._authorize(c, request, self.origin, action, resource)
-                auth._record(c, actor, "observation_" + action.value, outcome)
+            try:
+                with self.engine.begin() as c:
+                    actor, _ = auth._authorize(c, request, self.origin, action, resource, renew=False)
+                    conflict = None
+                    try:
+                        result, outcome = work(c, actor)
+                    except Conflict as exc:
+                        # Leave the exception handler before checking authority.
+                        # Even a chained Stale exception would disclose a precondition.
+                        conflict = type(exc)
+                    auth._authorize(c, request, self.origin, action, resource,
+                                    renew=conflict is None)
+                    if conflict is not None:
+                        raise conflict()
+                    auth._record(c, actor, "observation_" + action.value, outcome)
+                    committing = action == auth.Action.EDIT_OWN
                 return result
-        except (auth.Denied, Conflict, ValueError) as exc:
-            with self.engine.begin() as c:
-                auth._record(c, None, "observation_" + action.value,
-                             "conflict" if isinstance(exc, Conflict) else "denied")
-            raise
+            except (auth.Denied, Conflict, ValueError) as exc:
+                with self.engine.begin() as c:
+                    auth._record(c, None, "observation_" + action.value,
+                                 "conflict" if isinstance(exc, Conflict) else "denied")
+                raise
+        except (sa.exc.SQLAlchemyError, psycopg.Error) as error:
+            failure = _failure(error, committing)
+        # Raise outside the handler so even __context__ cannot expose driver details.
+        raise failure from None
 
     def read(self, request, observation_id):
         def work(c, actor):
