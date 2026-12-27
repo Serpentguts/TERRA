@@ -372,8 +372,6 @@ def _change(conn, request, origin, proof, replace, retire=False):
         raise Denied()
     _validate(proof.current)
     _validate(proof.proposed)
-    if proof.current == proof.proposed:
-        raise Denied()
     lookup = _digest(request.token)
     actor = conn.scalar(sa.select(sessions.c.actor).where(sessions.c.lookup == lookup))
     if actor is None:
@@ -390,23 +388,24 @@ def _change(conn, request, origin, proof, replace, retire=False):
         raise Denied()
     # Retired credentials are reserved permanently. Never silently transfer a binding.
     if retire:
-        # The exclusive principal guard serializes reciprocal retirements.
         alternate = _binding(conn, proof.proposed)
-        if not alternate or alternate["revoked"] or alternate["actor"] != actor:
-            raise Denied()
     else:
-        linked = conn.scalar(insert(bindings).values(
+        alternate = conn.execute(insert(bindings).values(
             actor=actor, issuer=proof.proposed.issuer, subject=proof.proposed.subject, revoked=False
-        ).on_conflict_do_nothing().returning(bindings.c.actor))
-        if linked != actor:
-            raise Denied()
+        ).on_conflict_do_nothing().returning(bindings)).mappings().one_or_none()
+    # The exclusive principal guard serializes changes to both methods.
+    # Compare persisted primary keys, independent of adapter record types.
+    if (not alternate or alternate["revoked"] or alternate["actor"] != actor
+            or (alternate["issuer"], alternate["subject"]) == (current["issuer"], current["subject"])):
+        raise Denied()
     now = _now(conn)
     if (now >= min(session["idle_until"], session["expires"])
             or not timedelta(0) <= now - proof.verified_at < timedelta(minutes=5)):
         raise Denied()
     if replace or retire:
         result = conn.execute(bindings.update().where(
-            _key(proof.current), bindings.c.actor == actor,
+            bindings.c.issuer == current["issuer"], bindings.c.subject == current["subject"],
+            bindings.c.actor == actor,
             bindings.c.revoked.is_(False)).values(revoked=True))
         if result.rowcount != 1:
             raise Denied()
