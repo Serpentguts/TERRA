@@ -2,6 +2,7 @@
 import sqlalchemy as sa
 from geoalchemy2 import Geometry
 
+from .bindings_v1 import define as define_bindings
 from .identity_v1 import define as define_identity
 
 metadata = sa.MetaData()
@@ -59,3 +60,4 @@ rewards = sa.Table(
 )
 
 define_identity(metadata)
+define_bindings(metadata)

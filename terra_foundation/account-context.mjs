@@ -17,7 +17,13 @@ export function accountContext(clearView) {
     if (pendingLogout) return false;
     lock();
     const started = generation;
-    const identity = await validate();
+    let identity;
+    try {
+      identity = await validate();
+    } catch (error) {
+      if (started !== generation) return false;
+      throw error;
+    }
     if (started !== generation || pendingLogout || !identity) return false;
     const { actor, workspace, context } = identity;
     if (![actor, workspace, context].every(x => typeof x === 'string' && x.trim())) return false;
@@ -25,16 +31,27 @@ export function accountContext(clearView) {
     return true;
   }
 
-  async function request(send, present) {
+  // send and prepare must be side-effect free with respect to the UI.
+  // Only the final synchronous presenter may write to the private view.
+  async function request(send, present, prepare = value => value) {
     const scope = current;
     if (!scope) return false;
+    if (typeof present !== 'function' || present.constructor?.name !== 'Function')
+      throw new TypeError('A synchronous presenter is required');
+    const started = generation;
     const controller = new AbortController();
+    const stale = () => started !== generation || current !== scope || controller.signal.aborted;
     requests.add(controller);
     try {
       const response = await send(scope, controller.signal);
-      if (current !== scope || controller.signal.aborted) return false;
-      present(response);
+      if (stale()) return false;
+      const prepared = await prepare(response, controller.signal);
+      if (stale()) return false;
+      present(prepared);
       return true;
+    } catch (error) {
+      if (stale()) return false;
+      throw error;
     } finally {
       requests.delete(controller);
     }
@@ -46,7 +63,14 @@ export function accountContext(clearView) {
     lock();
     if (!scope) return false;
     // A failed or disconnected logout stays fenced until explicit acknowledgement.
-    if (await revoke(scope) !== true || pendingLogout !== scope) return false;
+    let acknowledged;
+    try {
+      acknowledged = await revoke(scope);
+    } catch (error) {
+      if (pendingLogout !== scope) return false;
+      throw error;
+    }
+    if (acknowledged !== true || pendingLogout !== scope) return false;
     lastScope = pendingLogout = null;
     return true;
   }
