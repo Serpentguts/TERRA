@@ -61,3 +61,5 @@ rewards = sa.Table(
 
 define_identity(metadata)
 define_bindings(metadata)
+metadata.tables["identity_sessions"].append_column(
+    sa.Column("discard_until", sa.DateTime(timezone=True), nullable=True))

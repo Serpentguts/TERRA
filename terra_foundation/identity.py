@@ -120,7 +120,8 @@ def _guard(conn, actor, *, exclusive=False):
 
 
 def _invalidate(conn, actor):
-    conn.execute(sessions.update().where(sessions.c.actor == actor).values(revoked=True))
+    conn.execute(sessions.update().where(sessions.c.actor == actor).values(
+        revoked=True, discard_until=None))
 
 
 def suspend(conn, actor):
@@ -217,7 +218,17 @@ def _issue(conn, identity, workspace, previous):
     if not current or current["revoked"] or current["actor"] != actor:
         raise Denied()
     if old and old_active:
-        if not revoke_session(conn, old, previous.context):
+        # Only the initiating handle of a credential change can be discarded.
+        # This is not authentication. The adapter and active binding above
+        # independently determine the new actor. Ordinary rotations still race once.
+        discarded = old == actor and conn.execute(sessions.update().where(
+            sessions.c.actor == actor, sessions.c.context == previous.context,
+            sessions.c.workspace == workspace, sessions.c.revoked.is_(True),
+            sessions.c.discard_until > _now(conn)
+        ).values(discard_until=None)).rowcount == 1
+        if discarded:
+            _record(conn, actor, "discard_replaced", "allowed")
+        elif not revoke_session(conn, old, previous.context):
             raise Denied()
     elif old:
         # A suspended actor has no authority over a fresh independent login.
@@ -233,10 +244,22 @@ def _issue(conn, identity, workspace, previous):
     return result
 
 
+def _verify(engine, action, verify):
+    """Record provider failure separately from an explicit denial, without provider data."""
+    try:
+        return verify()
+    except Denied:
+        raise
+    except Exception:
+        with engine.begin() as conn:
+            _record(conn, None, action, "error")
+        raise
+
+
 def login(engine, adapter: IdentityAdapter, workspace: UUID, previous: Session | None = None):
     """Never adopt a caller-selected session handle. Authenticate before taking locks."""
     try:
-        identity = adapter.authenticate()
+        identity = _verify(engine, "login", adapter.authenticate)
         with engine.begin() as conn:
             return _issue(conn, identity, workspace, previous)
     except Denied:
@@ -320,6 +343,7 @@ class VerifiedChange:
     workspace: UUID
     replace: bool
     verified_at: datetime
+    retire: bool = False
 
 
 class ChangeAdapter(Protocol):
@@ -337,8 +361,9 @@ def observation_owner(conn, observation_id):
     return actor
 
 
-def _change(conn, request, origin, proof, replace):
+def _change(conn, request, origin, proof, replace, retire=False):
     if (not isinstance(proof, VerifiedChange) or type(replace) is not bool
+            or type(retire) is not bool or proof.retire is not retire or (retire and replace)
             or proof.replace is not replace or not isinstance(request, RequestContext)
             or proof.context != request.context or proof.workspace != request.workspace
             or not isinstance(origin, str) or not origin.startswith("https://")
@@ -364,32 +389,42 @@ def _change(conn, request, origin, proof, replace):
     if not current or current["actor"] != actor or current["revoked"]:
         raise Denied()
     # Retired credentials are reserved permanently. Never silently transfer a binding.
-    linked = conn.scalar(insert(bindings).values(
-        actor=actor, issuer=proof.proposed.issuer, subject=proof.proposed.subject, revoked=False
-    ).on_conflict_do_nothing().returning(bindings.c.actor))
-    if linked != actor:
-        raise Denied()
+    if retire:
+        # The exclusive principal guard serializes reciprocal retirements.
+        alternate = _binding(conn, proof.proposed)
+        if not alternate or alternate["revoked"] or alternate["actor"] != actor:
+            raise Denied()
+    else:
+        linked = conn.scalar(insert(bindings).values(
+            actor=actor, issuer=proof.proposed.issuer, subject=proof.proposed.subject, revoked=False
+        ).on_conflict_do_nothing().returning(bindings.c.actor))
+        if linked != actor:
+            raise Denied()
     now = _now(conn)
     if (now >= min(session["idle_until"], session["expires"])
             or not timedelta(0) <= now - proof.verified_at < timedelta(minutes=5)):
         raise Denied()
-    if replace:
+    if replace or retire:
         result = conn.execute(bindings.update().where(
             _key(proof.current), bindings.c.actor == actor,
             bindings.c.revoked.is_(False)).values(revoked=True))
         if result.rowcount != 1:
             raise Denied()
     _invalidate(conn, actor)
-    _record(conn, actor, "replace" if replace else "link", "allowed")
+    if replace or retire:
+        conn.execute(sessions.update().where(sessions.c.lookup == lookup).values(
+            discard_until=min(session["expires"], session["idle_until"], now + timedelta(minutes=5))))
+    _record(conn, actor, "retire" if retire else "replace" if replace else "link", "allowed")
     return actor
 
 
-def change_binding(engine, request, *, trusted_origin, ceremony: ChangeAdapter, replace: bool):
+def change_binding(engine, request, *, trusted_origin, ceremony: ChangeAdapter,
+                   replace: bool, retire: bool = False):
     """Trusted composition only. Successful changes require a new session."""
     try:
-        proof = ceremony.consume()
+        proof = _verify(engine, "binding_change", ceremony.consume)
         with engine.begin() as conn:
-            return _change(conn, request, trusted_origin, proof, replace)
+            return _change(conn, request, trusted_origin, proof, replace, retire)
     except Denied:
         with engine.begin() as conn:
             _record(conn, None, "binding_change", "denied")
