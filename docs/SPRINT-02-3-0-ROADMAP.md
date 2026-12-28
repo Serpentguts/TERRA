@@ -1,13 +1,15 @@
-# Sprint 02.3.0 | Review decisions and implementation gates
+# Sprint 02.3.0.1 | Review decisions and implementation gates
 
 **Ready for independent architecture review only.** No implementation approval implied.
 Read the [architecture](SPRINT-02-3-0-ARCHITECTURE.md), [contracts](SPRINT-02-3-0-CONTRACTS.md)
 and [acceptance register](SPRINT-02-3-0-THREAT-MODEL.md). Existing Sprint 02 gates remain cumulative.
 An unresolved requirement keeps the corresponding capability disabled.
 
-## Decisions requested
+## Approved design direction and open decisions
 
-| Approver | Proposal | Cost or consequence |
+Approved for architecture only. Use synthetic provider-independent adapters, immutable principal and workspace ownership, private sanitized derivatives and explicit sync. Preserve local originals. Original vault custody requires separate review. Prohibit cross-account and cross-workspace deduplication. Require zero acknowledged restriction loss and isolated restoration with independent reconciliation and dual release approval. Keep inference and blockchain disabled. Terminal receipt retention of 90 days is provisional pending governance, backup and retry requirements.
+
+| Approver | Design direction | Remaining decision or consequence |
 |---|---|---|
 | Product and privacy | Private owner-only JPEG derivatives first, one live association per asset, explicit six-view selection and no automatic sync | Extra storage and manual recovery. No claim of original custody. Approve visible-content warnings, shared-device boundaries, sensitive species and precision rules before pilots. |
 | Media and security | Service-mediated upload and read, immutable versions, isolated inspection, no global deduplication | Higher bandwidth and scanning costs. Set regional boundaries, total byte and compute budgets, timeouts, retention, grace, erasure and hold authority before selecting storage. |
@@ -18,11 +20,11 @@ An unresolved requirement keeps the corresponding capability disabled.
 
 | Increment | Smallest deliverable | Exit cases |
 |---|---|---|
-| 02.3.1 | Synthetic policy service, versioned custody records, additive migration and in-memory failure-injecting storage port. No routes. | E01, E14, E15, E18 |
-| 02.3.2 | Reservation, budgets, staged transfer, verified generation, simulated isolated inspection and interruption recovery | E02, E03, E04, E05, E06 staging portion |
-| 02.3.3 | Atomic attachment, exact command binding, rollback, restricted reads and retraction with simulated independent fences | E06, E07, E08, E11, E16 |
-| 02.3.4 | Fenced cleanup, portable replica inventory, independent history simulator and disaster exercises | E10, E12, E13, E20 |
-| 02.3.5 | Synthetic end-to-end recovery, account switches, boundary review and compatibility report | E01 through E16, E18, E20. E17 and E19 require disabled-path checks only until separately approved. |
+| 02.3.1 | Synthetic custody schema and policy only. Define registry, independent restriction markers, recovery epochs, generation and replica fencing, hold and deletion states. Build independently failure-injecting simulators before any upload. | E01, E14, E15, E18, E20, E21, E22, E23, E24, E27, E28, E29, E30, E34, E36 as model contracts |
+| 02.3.2 | Bounded simulated uploads, quarantine, verification and orphan accounting. Require the preceding gates before creating external test objects. | E02, E03, E04, E05, E06 staging, E23, E24, E25, E31 |
+| 02.3.3 | Transactional membership, evidence-context consent, retraction and guarded delivery against independent simulators | E06, E07, E08, E11, E16, E21, E22, E26, E33, E35 |
+| 02.3.4 | Fenced disposal, retention, replica migration and isolated disaster drills | E10, E12, E13, E20, E27, E28, E29, E30, E34, E36 |
+| 02.3.5 | Full synthetic integration, compatibility, shared devices and independent corrective review | E01 through E36 including E09 and E32. E17 and E19 require disabled-path checks only until separately approved. |
 
 Each increment needs independent corrective review. A fake inspector or journal cannot qualify a production provider. Full inference and multipart tests E17 and E19 precede their respective future capabilities. Leave real imports, review workflows, rewards, providers and release readiness under the existing [phase plan](SPRINT-02-0-CONTRACTS.md).
 
@@ -42,3 +44,25 @@ Carry forward the [reported regression floor](SPRINT-02-2-2-REMEDIATION.md) of 1
 The inherited SQLAlchemy restriction at terra_foundation/db.py 24-35 and observation_store.py 265 still applies. Changing engine.echo to True or debug after construction can wrap the logger and make the filters check raise AttributeError before queries. This is a fail-closed configuration issue. Use build_engine unchanged, parameter hiding and the dedicated emitting-logger filter with ordinary logging levels. Do not enable echo, replace the logger, use literal private SQL or assume the filter covers external instrumentation. Before broadening support, explicitly reject incompatible configurations or verify the underlying protected logger, then retest DEBUG handlers and sanitized startup errors across supported versions. No logging change in this plan.
 
 The original [threat model](SPRINT-02-0-THREAT-MODEL.md), [identity requirements](SPRINT-02-1-IDENTITY.md) and [observation restrictions](SPRINT-02-2-OBSERVATION-STORAGE.md) continue to apply. Require a separate release decision with evidence, named risk owners and deadlines. No production access follows from approval of this design.
+
+## Corrective traceability
+
+The [contracts](SPRINT-02-3-0-CONTRACTS.md) govern transitions. The [architecture](SPRINT-02-3-0-ARCHITECTURE.md) governs custody and science. Test IDs refer to the [acceptance register](SPRINT-02-3-0-THREAT-MODEL.md). Model tests precede dependent services and must run again at their real synthetic boundaries.
+
+| Finding | Required control | Cases |
+|---|---|---|
+| HIGH-01 | Independent marker ordering and per-effect admission | E11 E20 E21 E22 E36 |
+| HIGH-02 | Hold precedence, final deletion and verified disposal | E10 E27 E33 |
+| HIGH-03 | Independent operation states and witness recovery | E06 E16 E28 E29 E35 |
+| HIGH-04 | Effective point and ordered membership consent | E07 E08 E26 E35 |
+| HIGH-05 | Immutable work grants and final guarded authority | E01 E05 E23 E24 E29 |
+| HIGH-06 | Model prerequisites before storage effects | E12 E18 E19 E21 E27 E28 E29 E30 E36 |
+| MEDIUM-01 | Aggregate resource accounting | E03 E31 |
+| MEDIUM-02 | Equality isolation | E25 |
+| MEDIUM-03 | Account memory and device boundaries | E09 E32 |
+| MEDIUM-04 | Minimum lineage after erasure | E14 E34 |
+| MEDIUM-05 | Monotonic replica cutover | E13 E30 |
+| MEDIUM-06 | Input profile and independent output inspection | E02 E04 E15 |
+| MEDIUM-07 | Separate eligibility, human decisions and ledger corrections | E14 E17 E33 |
+
+Before real exposure assign owners and dates for maximum admitted chunk size and stream count, authority quorum and failure domains, operation witness retention, legal preservation cutoff, erasure evidence, replication guarantees, measured recovery targets and independent sign-off procedures. Unresolved decisions block the affected capability. No implementation is authorized by this amendment.
