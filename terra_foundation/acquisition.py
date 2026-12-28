@@ -130,6 +130,8 @@ class Job:
     until: int = 0
     lineage: Lineage = None
     attempts: int = 0
+    transferred: int = 0
+    hash_ticks: int = 0
 
 
 class Acquisition(Model):
@@ -160,10 +162,15 @@ class Acquisition(Model):
         for version, obj in self.store.value.items():
             require(type(obj) is Object and obj.version == version)
 
-    @staticmethod
-    def _epochs(work):
+    def _legacy_eligible(self, asset):
+        super()._legacy_eligible(asset)
+        dependencies = self._dependencies(asset)
+        # There is no reviewed link or delivery contract for these generations.
+        require(not any(j.asset in dependencies for j in self.jobs.value.values()))
+
+    def _epochs(self, work):
         snap = work.authority
-        return snap.policies, snap.recovery, snap.mapping
+        return self._policy_vector(work, (work.asset,)), snap.recovery, snap.mapping
 
     def _guard(self, work, key, action):
         require(self._issued(work) and work.authority == self.current())
@@ -204,8 +211,11 @@ class Acquisition(Model):
             if job:
                 require(job.plan == plan and job.state != "released")
                 return self.status(work, key)[0]
-            binding = self.primary.value["bindings"][work.asset]
-            require(not any(g == binding.generation for _, g in self.registry.value.values()))
+            # A legacy member or its source cannot be reclassified by a later reservation.
+            db = self.primary.value
+            symbolic = db["legacy"] | {db["versions"][g].asset.value
+                                        for _, g in self.registry.value.values()}
+            require(all(work.asset not in self._dependencies(a) for a in symbolic))
             require(not any(j.asset == work.asset and j.state != "released"
                             for j in self.jobs.value.values()))
             self._budget(key, plan.cost)
@@ -246,16 +256,27 @@ class Acquisition(Model):
             job, work, snap = self._worker(key, lease)
             require(job.state == "uploading" and type(chunks) is tuple and 0 < len(chunks) <= 64)
             size = 0
-            digest = sha256()
             for chunk in chunks:
                 require(type(chunk) is bytes and chunk)
                 size += len(chunk)
                 require(size <= job.plan.cost.compressed)
-                digest.update(chunk)
-            require(size == job.plan.cost.compressed and digest.digest() == job.plan.digest)
+            # The bounded tuple permits a size-only preflight before hashing any bytes.
+            cost = job.plan.cost
+            require(size == cost.compressed)
+            charged = replace(job, transferred=job.transferred + size,
+                              hash_ticks=job.hash_ticks + cost.ticks)
+            require(charged.transferred <= job.attempts * cost.compressed
+                    and charged.hash_ticks <= job.attempts * cost.ticks)
             data = b"".join(chunks)
-            require(inspect(data) == job.plan.cost)
-            self._save(snap, key, replace(job, state="written"),
+            try:
+                require(sha256(data).digest() == job.plan.digest)
+                require(inspect(data) == cost)
+            except Closed:
+                # Fence even on response loss. Reconcile before spending a fresh lease.
+                self._save(snap, key, replace(charged, state="failed", lease=None,
+                                              source=None, until=self.clock))
+                raise
+            self._save(snap, key, replace(charged, state="written"),
                        self.store.create(job.source, data, RAW), worker=work)
 
     def quarantine(self, key, lease):
@@ -307,7 +328,7 @@ class Acquisition(Model):
             stopped = (self.clock >= min(job.deadline, job.uploader[2]) or job.attempts >= 6
                        or job.epochs != self._epochs(work)
                        or self.primary.value["grants"].get((work.scope, "upload")) != job.uploader)
-            require(stopped or job.lease is not None)
+            require(stopped or job.lease is not None or job.state == "failed")
             orphans = self.orphans.value.copy()
             keep_source = not stopped and job.output is not None
             for version in (None if keep_source else job.source, job.output):
@@ -328,12 +349,6 @@ class Acquisition(Model):
             self._save(work.authority, key, replace(job, state=state, lease=None, output=None,
                                                    source=job.source if keep_source else None),
                        (self.orphans, orphans))
-
-    def step(self, key, generation, target, *, abort_proven=False, work=None):
-        with self.lock:
-            require(not any(self.primary.value["bindings"][j.asset].generation == generation
-                            for j in self.jobs.value.values()))
-            return super().step(key, generation, target, abort_proven=abort_proven, work=work)
 
     def dispose(self, expected, asset, target, *, claim=None, operation=None):
         with self.lock:

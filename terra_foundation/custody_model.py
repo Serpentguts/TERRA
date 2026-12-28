@@ -155,7 +155,7 @@ class Model:
         self.holds = Cell({})
         self.disposal = Cell({})
         self.primary = Cell(dict(owners={}, bindings={}, versions={}, parents={}, lineage={},
-                                 grants={}, receipts={}, used=set(), streams={}, additions={}))
+                                 grants={}, receipts={}, used=set(), streams={}, additions={}, legacy=set()))
         self.objects = Cell({})
         self.replica = Cell(1)
         self.control = Cell((1, "live"))
@@ -381,6 +381,17 @@ class Model:
         return all(not self.directly_denied(item) and item not in self.disposal.value
                    for item in self._dependencies(asset))
 
+    def _legacy_eligible(self, asset):
+        """Symbolic effects never establish an acquisition link."""
+        require(self._available(asset))
+
+    def _policy_vector(self, work, assets, *, recorded=None):
+        targets = {work.scope}
+        for asset in assets:
+            targets.update(self._dependencies(asset))
+        policies = work.authority.policies if recorded is None else recorded
+        return frozenset(entry for entry in policies if entry[0] in targets)
+
     def _pending(self, asset):
         targets = self._dependencies(asset)
         targets.add(self.primary.value["bindings"][asset].scope)
@@ -396,6 +407,8 @@ class Model:
             require(not self.denied(scope) and self._available(asset))
             require(asset not in self.disposal.value)
             require(type(action) is str)
+            if action in ("chunk", "add"):
+                self._legacy_eligible(asset)
             grant = db["grants"].get((scope, action))
             require(grant and grant[0] == context and grant[2] > self.clock
                     and grant[3] == snap.recovery)
@@ -420,7 +433,8 @@ class Model:
         new = tuple(self._asset(a, work.scope) for a in terms.new)
         require(len(set(old)) == len(old) and len(set(new)) == len(new))
         require(set(old) < set(new) and set(new) - set(old) == {work.asset})
-        require(all(map(self._available, new)))
+        for asset in new:
+            self._legacy_eligible(asset)
         return replace(terms, old=old, new=new)
 
     def admit(self, work, stream=None, *, terms=None):
@@ -433,6 +447,8 @@ class Model:
             require(terms is None or work.purpose == "add")
             require(work.nonce not in db["used"])
             changes = []
+            self._legacy_eligible(work.asset)
+            db["legacy"].add(work.asset)
             if work.purpose == "chunk":
                 # Synthetic unit chunks, two simultaneous streams globally.
                 require(identifier(stream) and stream not in db["streams"] and len(db["streams"]) < 2)
@@ -444,7 +460,8 @@ class Model:
                 require(approved == terms and self.clock < expiry)
                 key = (*work.scope, terms.operation)
                 changes.append(self._reserve(key, ("add", work.asset)))
-                db["additions"][key] = work.authority.policies
+                db["legacy"].update(terms.new)
+                db["additions"][key] = self._policy_vector(work, terms.new)
                 self.applied[key] = terms
             db["used"].add(work.nonce)
             self._commit(work.authority, (self.primary, db), *changes)
@@ -458,7 +475,10 @@ class Model:
             terms = self._terms(work, terms)
             key = scoped((*work.scope, terms.operation))
             require(self.intents.value.get(key) == ("add", work.asset))
-            require(self.primary.value["additions"].get(key) == work.authority.policies)
+            # Older simulator images held the entire policy set. Project both sides.
+            saved = self.primary.value["additions"].get(key)
+            require(type(saved) is frozenset and self._policy_vector(work, terms.new, recorded=saved)
+                    == self._policy_vector(work, terms.new))
             require(self.applied.get(key) == terms)
             return "committed"
 
@@ -498,6 +518,8 @@ class Model:
             require(type(generation) is GenerationId)
             binding = self.primary.value["versions"].get(generation)
             require(binding and binding.scope == scoped(key)[:2])
+            if key not in self.registry.value:
+                self._legacy_eligible(binding.asset.value)
             changes, advance = [], None
             registry = deepcopy(self.registry.value)
             state, old = registry.get(key, (None, generation))

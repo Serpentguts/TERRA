@@ -71,11 +71,15 @@ class AcquisitionTests(TestCase):
 
     def test_transfer_bounds_and_wrong_hash(self):
         lease = self.start()
-        for chunks in [(self.data[:-1],), (fixture(shade=9),), (self.data, b"x"),
+        for chunks in [(self.data[:-1],), (self.data, b"x"),
                        (b"X",)*65, (b"",), [self.data]]:
             self.assertRaises(Closed, self.m.upload, self.key, lease, chunks)
+        self.assertRaises(Closed, self.m.upload, self.key, lease, (fixture(shade=9),))
         self.assertFalse(self.m.store.value)
-        self.m.upload(self.key, lease, (self.data,))
+        self.assertRaises(Closed, self.m.upload, self.key, lease, (self.data,))
+        self.m.reconcile(self.ticket("inventory"), self.key)
+        fresh = self.m.claim(self.ticket(), self.key)
+        self.m.upload(self.key, fresh, (self.data,))
 
     def test_version_substitution_and_ready_corruption(self):
         lease = self.candidate()
