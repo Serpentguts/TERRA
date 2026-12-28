@@ -20,11 +20,11 @@ Approved for architecture only. Use synthetic provider-independent adapters, imm
 
 | Increment | Smallest deliverable | Exit cases |
 |---|---|---|
-| 02.3.1 | Synthetic custody schema and policy only. Define registry, independent restriction markers, recovery epochs, generation and replica fencing, hold and deletion states. Build independently failure-injecting simulators before any upload. | E01, E14, E15, E18, E20, E21, E22, E23, E24, E27, E28, E29, E30, E34, E36 as model contracts |
+| 02.3.1 | Synthetic custody schema and policy only. Define registry, independent restriction markers, recovery epochs, generation and replica fencing, hold and deletion states. Build independently failure-injecting simulators before any upload. | E01, E14, E15, E18, E20, E21, E22, E23, E24, E27, E28, E29, E30, E34, E36, E37, E38, E39, E41, E42, E43, E44 as model contracts |
 | 02.3.2 | Bounded simulated uploads, quarantine, verification and orphan accounting. Require the preceding gates before creating external test objects. | E02, E03, E04, E05, E06 staging, E23, E24, E25, E31 |
-| 02.3.3 | Transactional membership, evidence-context consent, retraction and guarded delivery against independent simulators | E06, E07, E08, E11, E16, E21, E22, E26, E33, E35 |
+| 02.3.3 | Transactional membership, evidence-context consent, retraction and guarded delivery against independent simulators | E06, E07, E08, E11, E16, E21, E22, E26, E33, E35, E40 |
 | 02.3.4 | Fenced disposal, retention, replica migration and isolated disaster drills | E10, E12, E13, E20, E27, E28, E29, E30, E34, E36 |
-| 02.3.5 | Full synthetic integration, compatibility, shared devices and independent corrective review | E01 through E36 including E09 and E32. E17 and E19 require disabled-path checks only until separately approved. |
+| 02.3.5 | Full synthetic integration, compatibility, shared devices and independent corrective review | E01 through E44 including E09 and E32. E17 and E19 require disabled-path checks only until separately approved. |
 
 Each increment needs independent corrective review. A fake inspector or journal cannot qualify a production provider. Full inference and multipart tests E17 and E19 precede their respective future capabilities. Leave real imports, review workflows, rewards, providers and release readiness under the existing [phase plan](SPRINT-02-0-CONTRACTS.md).
 
@@ -66,3 +66,7 @@ The [contracts](SPRINT-02-3-0-CONTRACTS.md) govern transitions. The [architectur
 | MEDIUM-07 | Separate eligibility, human decisions and ledger corrections | E14 E17 E33 |
 
 Before real exposure assign owners and dates for maximum admitted chunk size and stream count, authority quorum and failure domains, operation witness retention, legal preservation cutoff, erasure evidence, replication guarantees, measured recovery targets and independent sign-off procedures. Unresolved decisions block the affected capability. No implementation is authorized by this amendment.
+
+### Entry amendment
+
+[Authority decisions](SPRINT-02-3-0-CONTRACTS.md) and [extended cases](SPRINT-02-3-0-THREAT-MODEL.md) apply throughout. HIGH-07 maps to E37-E39 and E44, MEDIUM-08 to E40, MEDIUM-09 to E41. E42 and E43 extend ambiguous recovery. Test E40 policy in 02.3.1 before actual membership integration in 02.3.3. Recheck E42 and E43 against disposal and storage implementations when available. Production gates remain unchanged.
