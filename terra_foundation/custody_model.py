@@ -215,7 +215,7 @@ class Model:
 
     def cutover(self, expected):
         with self.lock:
-            require(expected.mode == "migration" and not self.primary.value["streams"])
+            require(valid_snapshot(expected) and expected.mode == "migration" and not self.primary.value["streams"])
             require(all(v[0] in ("reconciled", "rejected", "retired")
                         for v in self.registry.value.values()))
             self._commit(expected, (self.replica, expected.mapping + 1),
@@ -229,7 +229,7 @@ class Model:
 
     def release(self, expected):
         with self.lock:
-            require(expected.mode == "recovery" and valid_snapshot(expected) and self.current() == expected)
+            require(valid_snapshot(expected) and expected.mode == "recovery" and self.current() == expected)
             people = {self.approvals.get((expected, k)) for k in ("privacy", "operations")}
             require(None not in people and len(people) == 2 and not self.primary.value["streams"])
             require(all(v[0] in ("reconciled", "rejected", "retired")
@@ -303,6 +303,15 @@ class Model:
             self._commit(snap, (self.policy, policy))
 
     def denied(self, scope):
+        """Effective marker denial, including owner and all ancestors."""
+        with self.lock:
+            self.current()
+            target, owner = self._target(scope)
+            return self.directly_denied(owner) or (target != owner and any(
+                self.directly_denied(item) for item in self._dependencies(target)))
+
+    def directly_denied(self, scope):
+        """Direct marker diagnostic only. Never use for admission."""
         with self.lock:
             self.current()
             scope, _ = self._target(scope)
@@ -366,7 +375,7 @@ class Model:
         return seen
 
     def _available(self, asset):
-        return all(not self.denied(item) and item not in self.disposal.value
+        return all(not self.directly_denied(item) and item not in self.disposal.value
                    for item in self._dependencies(asset))
 
     def _pending(self, asset):
@@ -383,6 +392,7 @@ class Model:
             require(snap.mode == "live" and identifier(context))
             require(not self.denied(scope) and self._available(asset))
             require(asset not in self.disposal.value)
+            require(type(action) is str)
             grant = db["grants"].get((scope, action))
             require(grant and grant[0] == context and grant[2] > self.clock
                     and grant[3] == snap.recovery)
@@ -415,6 +425,8 @@ class Model:
             require(self._issued(work) and work.authority == self.current())
             require(self.clock < work.expiry)
             db = deepcopy(self.primary.value)
+            require(stream is None or work.purpose == "chunk")
+            require(terms is None or work.purpose == "add")
             require(work.nonce not in db["used"])
             changes = []
             if work.purpose == "chunk":
@@ -486,7 +498,8 @@ class Model:
             registry = deepcopy(self.registry.value)
             state, old = registry.get(key, (None, generation))
             require(old == generation and type(key) is tuple and len(key) == 3)
-            require(target is not None)
+            require(type(target) is str and (target == "executing" or work is None))
+            require(abort_proven is False or (target == "rejected" and abort_proven is True))
             if state == target:
                 require(state != "retired")
                 if work is not None:
@@ -574,6 +587,8 @@ class Model:
         with self.lock:
             require(valid_snapshot(expected) and self.current() == expected and expected.mode == "live")
             asset = self._asset(asset)
+            require(type(target) is str and (operation is None or target == "deleting"))
+            require(claim is None or target in ("absent", "verified"))
             # The model lock orders every transition against marker admission.
             # Recording evidence of a prior absence remains separate from disposal.
             require(asset not in self.holds.value and not self._pending(asset))
