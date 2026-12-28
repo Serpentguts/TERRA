@@ -7,7 +7,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import test_identity as f
-from terra_foundation.custody_model import Model, Closed, Unknown, Addition
+from terra_foundation.custody_model import Model, Closed, Unknown, Addition, GenerationId
 
 if f.HAS_DB_DEPS:
     import sqlalchemy as sa
@@ -96,6 +96,7 @@ class Decisions(unittest.TestCase):
         self.scope = ("X", "W")
         self.key = self.scope + ("op",)
         self.m.seed(self.scope, "A")
+        self.g = self.m.seed(self.scope, "write", generation=GenerationId("G"))
         self.m.grant(self.scope, "session", "promote", 1000)
 
     def job(self, purpose="promote"):
@@ -126,10 +127,10 @@ class Decisions(unittest.TestCase):
         self.assertRaises(Unknown, m.marker, "A", 1, "pending")
         self.assertRaises(Closed, m.admit, job)
         m.marker("A", 2, "withdraw")
-        self.assertRaises(Closed, m.resolve, 1)
-        m.resolve(1, proven_abort=True)
+        self.assertRaises(Closed, m.resolve, self.scope + (1,))
+        m.resolve(self.scope + (1,), proven_abort=True)
         snap = m.current()
-        m.resolve(1, proven_abort=True)
+        m.resolve(self.scope + (1,), proven_abort=True)
         self.assertEqual(m.current(), snap)
         self.assertTrue(m.denied("A"))
         self.assertRaises(Closed, self.job)
@@ -184,10 +185,13 @@ class Decisions(unittest.TestCase):
         old = [c.snapshot() for c in m.cells]
         m.marker("A", 3, "withdraw")
         latest = m.policy.snapshot()
+        intents = m.intents.snapshot()
         for cell, image in zip(m.cells, old):
             cell.restart(image)
         self.assertRaises(Closed, m.current)
         m.policy.restart(latest)
+        self.assertRaises(Closed, m.current)
+        m.intents.restart(intents)
         self.assertTrue(m.denied("A"))
         for cell in (*m.cells, m.witness):
             cell.offline = True
@@ -206,7 +210,7 @@ class Decisions(unittest.TestCase):
         self.assertRaises(Closed, m.admit, job, terms=terms)
         job = self.job("add")
         m.confirm_add(job, terms)
-        m.marker("unrelated", 2, "withdraw")
+        m.marker("unrelated", self.scope + (2,), "withdraw")
         self.assertRaises(Closed, m.admit, job, terms=terms)
         job = self.job("add")
         m.confirm_add(job, terms)
@@ -238,27 +242,28 @@ class Decisions(unittest.TestCase):
     def test_e43_e28(self):
         m = self.m
         for state in ("reserved", "executing"):
-            m.step(self.key, "G", state)
+            m.step(self.key, self.g, state, work=m.issue(self.scope, "write", "promote", "session")
+                   if state == "executing" else None)
         m.simulate_write(m.current(), self.key)
         m.registry.lose_reply = True
-        self.assertRaises(Unknown, m.step, self.key, "G", "external")
-        m.step(self.key, "G", "external")
-        self.assertRaises(Closed, m.step, self.key, "G", "committed")
+        self.assertRaises(Unknown, m.step, self.key, self.g, "external")
+        m.step(self.key, self.g, "external")
+        self.assertRaises(Closed, m.step, self.key, self.g, "committed")
         self.assertRaises(Closed, m.simulate_write, m.current(), self.key)
         before = m.primary.snapshot()
         m.primary.lose_reply = True
         self.assertRaises(Unknown, m.simulate_write, m.current(), self.key, database=True)
-        m.step(self.key, "G", "unresolved")
-        self.assertRaises(Closed, m.step, self.key, "G", "rejected", abort_proven=True)
-        m.step(self.key, "G", "committed")
+        m.step(self.key, self.g, "unresolved")
+        self.assertRaises(Closed, m.step, self.key, self.g, "rejected", abort_proven=True)
+        m.step(self.key, self.g, "committed")
         latest = m.primary.snapshot()
         m.primary.restart(before)
-        self.assertRaises(Closed, m.step, self.key, "G", "reserved")
+        self.assertRaises(Closed, m.step, self.key, self.g, "reserved")
         m.primary.restart(latest)
-        m.step(self.key, "G", "reconciled")
-        m.step(self.key, "G", "retired")
-        self.assertRaises(Closed, m.step, self.key, "G", "reserved")
-        self.assertEqual(m.objects.value, {"G": self.key})
+        m.step(self.key, self.g, "reconciled")
+        m.step(self.key, self.g, "retired")
+        self.assertRaises(Closed, m.step, self.key, self.g, "reserved")
+        self.assertEqual(m.objects.value, {self.g: self.key})
 
     def test_e44_e11(self):
         m = self.m
@@ -306,10 +311,10 @@ class Decisions(unittest.TestCase):
 
     def test_marker_resolution_requires_explicit_outcome(self):
         self.m.marker("A", 1, "pending")
-        self.assertRaises(Closed, self.m.resolve, 1)
-        self.m.resolve(1, proven_abort=False)
+        self.assertRaises(Closed, self.m.resolve, self.scope + (1,))
+        self.m.resolve(self.scope + (1,), proven_abort=False)
         self.assertTrue(self.m.denied("A"))
-        self.assertRaises(Closed, self.m.resolve, 1, proven_abort=True)
+        self.assertRaises(Closed, self.m.resolve, self.scope + (1,), proven_abort=True)
 
     def test_e15_decision_errors(self):
         sentinel = "SYNTHETIC_PRIVATE_FIELD"
@@ -324,15 +329,17 @@ class Decisions(unittest.TestCase):
         m.marker("A", 1, "withdraw")
         m.seed(self.scope, "B")
         m.hold("B")
-        m.step(self.key, "G", "reserved")
-        m.step(self.key, "G", "executing")
+        m.step(self.key, self.g, "reserved")
+        m.step(self.key, self.g, "executing", work=m.issue(self.scope, "write", "promote", "session"))
         m.simulate_write(m.current(), self.key)
-        m.step(self.key, "G", "external")
+        m.step(self.key, self.g, "external")
         m.simulate_write(m.current(), self.key, database=True)
-        m.step(self.key, "G", "committed")
-        m.step(self.key, "G", "reconciled")
+        m.step(self.key, self.g, "committed")
+        m.step(self.key, self.g, "reconciled")
         m.seed(self.scope, "C")
-        m.dispose(m.current(), "C", "eligible")
+        for stage in ("eligible", "authorized", "deleting"):
+            claim = m.dispose(m.current(), "C", stage)
+        m.reconcile_absence(m.current(), claim, confirmed_absent=True)
         m.mode(m.current(), "migration")
         m.cutover(m.current())
         for cell, old in zip(m.cells, images):
@@ -344,10 +351,10 @@ class Decisions(unittest.TestCase):
 
     def test_stale_operation_and_marker_collision(self):
         m = self.m
-        m.step(self.key, "G", "reserved")
+        m.step(self.key, self.g, "reserved")
         self.assertRaises(Closed, m.marker, "A", self.key, "withdraw")
-        m.step(self.key, "G", "executing")
-        m.marker("other", 5, "withdraw")
+        m.step(self.key, self.g, "executing", work=m.issue(self.scope, "write", "promote", "session"))
+        m.marker("other", self.scope + (5,), "withdraw")
         self.assertRaises(Closed, m.simulate_write, m.current(), self.key)
         self.assertFalse(m.objects.value)
 
@@ -367,8 +374,11 @@ class Decisions(unittest.TestCase):
     def test_disposal_order(self):
         m = self.m
         self.assertRaises(Closed, m.dispose, m.current(), "A", "deleting")
-        for target in ("eligible", "authorized", "deleting", "absent", "verified"):
-            m.dispose(m.current(), "A", target)
+        for target in ("eligible", "authorized", "deleting"):
+            claim = m.dispose(m.current(), "A", target)
+        m.reconcile_absence(m.current(), claim, confirmed_absent=True)
+        for target in ("absent", "verified"):
+            m.dispose(m.current(), "A", target, claim=claim)
         self.assertRaises(Closed, self.job)
         self.assertRaises(Closed, m.dispose, m.current(), "A", "eligible")
 
