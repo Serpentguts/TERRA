@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from . import identity as auth
 from .schema import metadata, observations
+from .db import require_private_logging
 
 heads = metadata.tables["observation_heads"]
 operations = metadata.tables["observation_operations"]
@@ -36,11 +37,17 @@ class StorageFailure(Exception):
         super().__init__("Reconcile operation receipt" if uncertain else "Observation storage failed")
 
 
+def _confirmed_abort(state):
+    # Positive PostgreSQL rejection, independent of whether retry is safe.
+    # Do not treat the whole class 40 as rollback: 40003 is completion unknown.
+    return (isinstance(state, str) and len(state) == 5
+            and (state.startswith(("22", "23"))
+                 or state in ("40000", "40001", "40002", "40P01", "55P03", "P0001")))
+
+
 def _failure(error, committing):
-    # Only these PostgreSQL states establish a transient abort of this transaction.
-    # A lost COMMIT acknowledgement requires lookup, never automatic resubmission.
     state = getattr(getattr(error, "orig", error), "sqlstate", None)
-    return StorageFailure(sqlstate=state, uncertain=committing and state not in _RETRYABLE_ABORTS)
+    return StorageFailure(sqlstate=state, uncertain=committing and not _confirmed_abort(state))
 
 
 class Conflict(Exception):
@@ -180,27 +187,28 @@ def _scope(table, key):
 def _owner_row(c, actor, workspace, target):
     if type(target) is not UUID:
         raise auth.Denied()
-    # At READ COMMITTED a joined statement waiting on the head could retain
-    # pre-restriction values from the unlocked facts table. Read after the lock.
-    locked = c.scalar(sa.select(heads.c.observation_id).select_from(
-        heads.join(auth.owners)).where(heads.c.workspace == workspace,
-        heads.c.observation_id == target, auth.owners.c.actor == actor).with_for_update(of=heads))
-    if locked is None:
+    # Lock only the authorized head. Receipt lookup never needs private facts.
+    row = c.execute(sa.select(heads.c.observation_id, heads.c.revision, heads.c.withdrawn)
+                    .select_from(heads.join(auth.owners)).where(
+                        heads.c.workspace == workspace, heads.c.observation_id == target,
+                        auth.owners.c.actor == actor).with_for_update(of=heads)).mappings().one_or_none()
+    if row is None:
         raise auth.Denied()
-    row = c.execute(sa.select(heads, observations.c.observed_on, observations.c.organism_group,
-                              observations.c.organism_name, observations.c.notes, observations.c.privacy,
-                              sa.func.ST_X(observations.c.location).label("x"),
-                              sa.func.ST_Y(observations.c.location).label("y")).select_from(
-        heads.join(observations, observations.c.id == heads.c.observation_id)
-    ).where(heads.c.observation_id == target)).mappings().one()
     return row
 
 
-def _projection(row):
+def _projection(c, head):
+    # At READ COMMITTED always fetch facts in a fresh statement after locking
+    # the head, so a concurrent privacy restriction cannot leave stale geometry.
+    row = c.execute(sa.select(observations.c.observed_on, observations.c.organism_group,
+                              observations.c.organism_name, observations.c.notes, observations.c.privacy,
+                              sa.func.ST_X(observations.c.location).label("x"),
+                              sa.func.ST_Y(observations.c.location).label("y"))
+                    .where(observations.c.id == head["observation_id"])).mappings().one()
     point = None
     if row["x"] is not None:
         point = Point.from_decimal(Decimal(str(row["x"])), Decimal(str(row["y"])))
-    return Projection(Revision(row["observation_id"], row["revision"]),
+    return Projection(Revision(head["observation_id"], head["revision"]),
                       Facts(row["observed_on"], row["organism_group"],
                             row["organism_name"], row["notes"]), row["privacy"], point)
 
@@ -221,26 +229,31 @@ def _fields(cmd):
     return values
 
 
-def _receipt(c, key):
-    row = c.execute(sa.select(revisions).where(_scope(revisions, key))).mappings().one_or_none()
+def _receipt(c, key, *, replay=False):
+    fields = [revisions.c.observation_id, revisions.c.revision, revisions.c.action, revisions.c.committed]
+    if replay:
+        fields.append(revisions.c.consent_event)
+    row = c.execute(sa.select(*fields).where(_scope(revisions, key))).mappings().one_or_none()
     if not row:
         raise auth.Denied()
     current = _owner_row(c, key["actor"], key["workspace"], row["observation_id"])
     ref = Revision(row["observation_id"], row["revision"])
     if auth._now(c) >= row["committed"] + WINDOW:
         ref = None
-    return Receipt(key["operation"], row["action"], ref), current, row["consent_event"]
+    return Receipt(key["operation"], row["action"], ref), current, row.get("consent_event")
 
 
 def _replay(c, key, cmd, event):
-    receipt, row, used = _receipt(c, key)
+    receipt, row, used = _receipt(c, key, replay=True)
     ref = receipt.result
     if (not ref or receipt.action != cmd.action or used != event
             or (cmd.target is not None and cmd.target != ref.observation_id)
             or cmd.expected + 1 != ref.revision or row["revision"] != ref.revision
             or row["withdrawn"] != (cmd.action == "withdraw")):
         raise Conflict()
-    view = _projection(row)
+    if cmd.action == "withdraw":
+        return receipt
+    view = _projection(c, row)
     if ((cmd.facts and cmd.facts != view.facts)
             or (cmd.privacy and (cmd.privacy, cmd.point) != (view.privacy, view.point))):
         raise Conflict()
@@ -249,6 +262,7 @@ def _replay(c, key, cmd, event):
 
 class Store:
     def __init__(self, engine, *, trusted_origin, synthetic_approvals: SyntheticApprovals | None = None):
+        require_private_logging(engine)
         self.engine = engine.execution_options(isolation_level="READ COMMITTED")
         self.origin = trusted_origin
         self.approvals = synthetic_approvals
@@ -295,7 +309,7 @@ class Store:
             row = _owner_row(c, actor, request.workspace, observation_id)
             if row["withdrawn"]:
                 raise auth.Denied()
-            return _projection(row), "allowed"
+            return _projection(c, row), "allowed"
         return self._run(request, auth.Action.READ_OWN, work)
 
     def is_current(self, request, ref: Revision):
