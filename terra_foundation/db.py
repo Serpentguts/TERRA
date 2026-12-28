@@ -1,4 +1,5 @@
 """Explicit PostgreSQL connection configuration; importing never connects."""
+import logging
 import os
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
@@ -14,5 +15,21 @@ def database_url():
     return url
 
 
+def _statement_level(record):
+    # DEBUG carries result rows independently of SQL parameter hiding.
+    return record.levelno >= logging.INFO
+
+
 def build_engine():
-    return create_engine(database_url(), pool_pre_ping=True, connect_args={"connect_timeout": 5})
+    # A dedicated logger keeps this filter local to TERRA, including option
+    # engines and connections already open when an ancestor enables DEBUG.
+    engine = create_engine(database_url(), pool_pre_ping=True, hide_parameters=True,
+                           logging_name="terra_private", connect_args={"connect_timeout": 5})
+    engine.logger.addFilter(_statement_level)
+    return engine
+
+
+def require_private_logging(engine):
+    if (not engine.hide_parameters or engine.logging_name != "terra_private"
+            or _statement_level not in engine.logger.filters):
+        raise ValueError("Use the private database engine for observation storage")

@@ -11,9 +11,16 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection
 from geoalchemy2.elements import WKTElement
 
-from .schema import observations, evidence, reviews, rewards
+from .schema import observations, evidence, reviews, rewards, metadata
 from .validation import assess_evidence, ReviewStatus
 from .reward_policy import award_for_review
+
+
+def _legacy_only(conn, observation_id):
+    # Legacy review and reward paths have no revision or withdrawal checks.
+    heads = metadata.tables["observation_heads"]
+    if conn.scalar(sa.select(heads.c.observation_id).where(heads.c.observation_id == observation_id)):
+        raise ValueError("Account observations require revision-aware services")
 
 
 def create_observation(conn: Connection, *, owner_ref: str, client_id: str, observed_on: date,
@@ -44,8 +51,10 @@ def create_observation(conn: Connection, *, owner_ref: str, client_id: str, obse
         constraint="uq_observation_owner_client").returning(observations.c.id)).scalar_one_or_none()
     if existing_or_new is not None:
         return existing_or_new
-    return conn.execute(sa.select(observations.c.id).where(
+    existing = conn.execute(sa.select(observations.c.id).where(
         observations.c.owner_ref == owner_ref, observations.c.client_id == client_id)).scalar_one()
+    _legacy_only(conn, existing)
+    return existing
 
 
 def record_review(conn: Connection, *, observation_id: UUID, reviewer_ref: str,
@@ -57,6 +66,7 @@ def record_review(conn: Connection, *, observation_id: UUID, reviewer_ref: str,
     # Serialize review/award operations per observation.
     obs = conn.execute(sa.select(observations).where(observations.c.id == observation_id)
                        .with_for_update()).mappings().one()
+    _legacy_only(conn, observation_id)
     if status == ReviewStatus.VERIFIED:
         refs = conn.execute(sa.select(evidence.c.kind, evidence.c.reference).where(
             evidence.c.observation_id == observation_id))
@@ -80,6 +90,7 @@ def grant_review_reward(conn: Connection, *, review_id: UUID) -> UUID | None:
     review = conn.execute(sa.select(reviews).where(reviews.c.id == review_id)).mappings().one()
     obs_id = review["observation_id"]
     conn.execute(sa.select(observations.c.id).where(observations.c.id == obs_id).with_for_update()).one()
+    _legacy_only(conn, obs_id)
     latest = conn.execute(sa.select(reviews.c.id).where(reviews.c.observation_id == obs_id)
                           .order_by(reviews.c.sequence.desc()).limit(1)).scalar_one()
     if latest != review_id:

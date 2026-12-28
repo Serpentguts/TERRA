@@ -277,7 +277,7 @@ class RequestContext:
     origin: str
 
 
-def _authorize(conn, request, origin, action, resolve):
+def _authorize(conn, request, origin, action, resolve, *, renew=True):
     if (not isinstance(request, RequestContext) or not isinstance(action, Action)
             or not isinstance(origin, str) or not origin.startswith("https://")
             or request.origin != origin):
@@ -313,8 +313,9 @@ def _authorize(conn, request, origin, action, resolve):
     if (now >= min(session["idle_until"], session["expires"])
             or not _allowed(actor, resource, action, roles)):
         raise Denied()
-    conn.execute(sessions.update().where(sessions.c.lookup == lookup)
-                 .values(idle_until=min(now + IDLE, session["expires"])))
+    if renew:
+        conn.execute(sessions.update().where(sessions.c.lookup == lookup)
+                     .values(idle_until=min(now + IDLE, session["expires"])))
     return actor, resource
 
 
