@@ -3,6 +3,7 @@ import sqlalchemy as sa
 from geoalchemy2 import Geometry
 
 from .bindings_v1 import define as define_bindings
+from .custody_v1 import define as define_custody
 from .identity_v1 import define as define_identity
 from .observations_v1 import define as define_commands
 
@@ -65,3 +66,4 @@ define_bindings(metadata)
 metadata.tables["identity_sessions"].append_column(
     sa.Column("discard_until", sa.DateTime(timezone=True), nullable=True))
 define_commands(metadata)
+define_custody(metadata)
