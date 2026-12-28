@@ -142,6 +142,8 @@ def valid_claim(value):
 
 class Model:
     """Trusted fixture driver. Only opaque synthetic IDs. Never a provider adapter."""
+    actions = ()
+
     def __init__(self):
         self.lock = RLock()
         self.clock = 0
@@ -324,7 +326,8 @@ class Model:
             snap = self.current()
             owner_scope(scope)
             require(identifier(context) and type(until) is int)
-            require(snap.mode == "live" and action in ("promote", "chunk", "add"))
+            require(snap.mode == "live" and type(action) is str
+                    and action in ("promote", "chunk", "add") + self.actions)
             db = deepcopy(self.primary.value)
             grants = db["grants"]
             key = (scope, action)
@@ -425,6 +428,7 @@ class Model:
             require(self._issued(work) and work.authority == self.current())
             require(self.clock < work.expiry)
             db = deepcopy(self.primary.value)
+            require(work.purpose in ("chunk", "add", "promote"))
             require(stream is None or work.purpose == "chunk")
             require(terms is None or work.purpose == "add")
             require(work.nonce not in db["used"])
