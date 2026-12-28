@@ -68,10 +68,13 @@ M means a model or fixture check ran, limited to the stated boundary. P means a 
 | E47 | M | Complete attempt checkpoints, authorization and loss barriers | .2/.3 |
 | E48 | M | Shared scoped reservation, intent conflict and receipt lookup | .3 |
 | E49 | M | Typed version binding and foreign scope denial | .2 |
+| E50 | M | Canonical marker, typed ancestry and fresh chunk controls | .3 |
+| E51 | M | All disposal stages, pending ancestors, competing claim and hold, obsolete map | .4 |
+| E52 | M | Strict terms, invalid admission and valid retry, authorized receipt lookup | .3 |
 
 ## Corrected coverage
 
-See [02.3.1.1](SPRINT-02-3-1-1-REMEDIATION.md). E40 remains partial pending association and removal verification. E42 remains partial pending independent competing hold and claim recovery across storage systems.
+Current [02.3.1.2 review candidate](SPRINT-02-3-1-2-REMEDIATION.md) covers 19 model, 20 partial and 13 deferred cases. See [02.3.1.1](SPRINT-02-3-1-1-REMEDIATION.md). E40 remains partial pending association and removal verification. E42 remains partial pending independent competing hold and claim recovery across storage systems.
 
 ## Historical Windows verification at 14de022
 

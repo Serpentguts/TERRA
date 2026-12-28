@@ -201,6 +201,7 @@ class Decisions(unittest.TestCase):
     def test_e40_e26(self):
         m = self.m
         m.seed(self.scope, "old")
+        m.seed(self.scope, "unrelated")
         m.grant(self.scope, "session", "add", 1000)
         terms = Addition("new", "obs", 2, "synthetic", (), ("A",))
         job = self.job("add")
@@ -351,6 +352,7 @@ class Decisions(unittest.TestCase):
 
     def test_stale_operation_and_marker_collision(self):
         m = self.m
+        m.seed(self.scope, "other")
         m.step(self.key, self.g, "reserved")
         self.assertRaises(Closed, m.marker, "A", self.key, "withdraw")
         m.step(self.key, self.g, "executing", work=m.issue(self.scope, "write", "promote", "session"))
