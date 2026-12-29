@@ -1,5 +1,7 @@
 # Sprint 02.3.2 | Bounded acquisition review
 
+See [02.3.2.1 corrections and verification](SPRINT-02-3-2-1-REMEDIATION.md) for the current behavior.
+
 Baseline v0.2.0-evidence.1 at a059e19817a1416a5b22c19084b2514c77e8fba0.
 Read the [architecture](SPRINT-02-3-0-ARCHITECTURE.md), [lifecycle](SPRINT-02-3-0-CONTRACTS.md),
 [threat cases](SPRINT-02-3-0-THREAT-MODEL.md), [ordering](SPRINT-02-3-0-ROADMAP.md)
@@ -97,15 +99,15 @@ the 02.3 roadmap. A gate identifies required verification, not permission to pro
 |---|---|---|---|
 | E01 | P | Scope and foreign lease checks. Real sessions and all phases pending | .2 repeat |
 | E02 | P | Strict SIM1 structure and clean output. Actual JPEG, preview and warning UI pending | .2 repeat |
-| E03 | P | Every budget and last-slot race. Real process and six parallel decoders pending | .2 repeat |
-| E04 | P | Digest, substituted version and corrupt ready checks. Delivery, loss and repair pending | .2 repeat |
-| E05 | P | Expired worker, lost responses and orphan charges. Independent storage crash barriers pending | .2 repeat |
+| E03 | P | Cumulative transfer and tick charges, bounded failures and slot races. OS enforcement pending | .2 repeat |
+| E04 | P | Corruption reread and symbolic isolation. Actual delivery and repair pending | .2 repeat |
+| E05 | P | Failed leases fenced through lost responses. Independent store crashes pending | .2 repeat |
 | E06 | P | Six interrupted synthetic views. Ordered association and manifest recovery pending | .2/.3 |
 | E07 | D | Competing observation links | .3 |
 | E08 | P | Synthetic addition approval expiry and wrong revision. No spatial mutation | .3 |
 | E09 | D | Authenticated browser switch | .5 |
 | E10 | P | Hold precedence and disposal order. External deletion deferred | .4 |
-| E11 | P | Bounded synthetic streams. No thumbnail or receipt delivery | .3 |
+| E11 | P | Symbolic chunk and membership gates in both orders. Actual delivery deferred | .3 |
 | E12 | P | Independent image rollback. No full restoration of observations | .4 |
 | E13 | P | Stale cutover invalidation. No actual replica transfer | .4 |
 | E14 | P | Parent ownership, immutable DAG and missing parent. Scientific review deferred | .5/science |
@@ -125,7 +127,7 @@ the 02.3 roadmap. A gate identifies required verification, not permission to pro
 | E28 | P | Old primary blocks retry until witness matches. Missing-byte repair deferred | .4 |
 | E29 | P | Old ticket and grant invalidation. Actual queued workers deferred | .4 |
 | E30 | P | Stale delete after cutover and rollback rejected. Physical delete fencing deferred | .4 |
-| E31 | P | Limit matrix, retained residue and repeated refund recovery. Actual sandbox crash pending | .2 repeat |
+| E31 | P | Duplicate charge and failed refund controls. Actual sandbox crash pending | .2 repeat |
 | E32 | D | Authenticated browser history and previews | .5 |
 | E33 | P | Multi-parent suppression. No ledger integration | .3 |
 | E34 | M | Opaque transformation preserved, calibration erased and old image blocked | .4 |
@@ -142,8 +144,8 @@ the 02.3 roadmap. A gate identifies required verification, not permission to pro
 | E45 | M | Aborted marker, competing withdrawal, fresh sign-offs | .4 |
 | E46 | M | Claim replay, late hold, replica isolation across M and R | .4 |
 | E47 | M | Complete attempt checkpoints, authorization and loss barriers | .2/.3 |
-| E48 | M | Shared scoped reservation, intent conflict and receipt lookup | .3 |
+| E48 | M | Historical scoped receipts and conflicting intent checks | .3 |
 | E49 | M | Typed version binding and foreign scope denial | .2 |
-| E50 | M | Canonical marker, typed ancestry and fresh chunk controls | .3 |
+| E50 | M | Owner and dependency epochs, unrelated reserved and ready controls | .3 |
 | E51 | M | All disposal stages, pending ancestors, competing claim and hold, obsolete map | .4 |
-| E52 | M | Strict terms, invalid admission and valid retry, authorized receipt lookup | .3 |
+| E52 | M | Strict terms and eligibility for every member, admission and lookup | .3 |
