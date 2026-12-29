@@ -81,3 +81,25 @@ receipt retention, prior verification qualifications and all inherited productio
 Maintain isolation when trusted history is missing. Production requires durable independent
 witnesses, authenticated authorities, provider-side fencing and demonstrated restoration.
 Stop for independent corrective review before any dependent increment.
+
+## Sprint 02.3.4 A.1 | HIGH-01 corrective verification
+
+On 84aa5c3 a detected missing copy stopped release, but restoring the identical adapter
+image left both approvals usable at the original checkpoint. Both independent review
+scripts reproduced the defect. Each passed 5/5 after correction, with four shared controls.
+The inventory comparison now clears both approvals on a detected discrepancy under the
+gate lock. Each approval performs fresh inventory verification. Reopening after restoration
+requires two new, distinct operator decisions. This protects observed failures only.
+No detection of unobserved changes between checks or distributed durability is claimed.
+
+Three permanent E59 tests cover standalone and release-time discrepancies, repeat checks,
+missing, substituted and extra copies, approval during a fault, exact restoration, partial
+and same-operator approval, fresh dual release, and unchanged hold, decision and processing
+records. E59 remains partial pending independent repair proof. All 60 classifications remain
+unchanged at 21 model-level, 31 partial and 8 deferred.
+
+Windows discovery passed 312/312 including 15 recovery and 5 live PostGIS tests, with zero
+resource warnings. JavaScript passed 94/94 and Chromium 23/23 in one run including 28/28
+integrity tests. Both disposable databases upgraded twice to 0007. Drift checks passed and
+all records in the 17 seeded tables matched, including 8,500 spatial reference records.
+No schema change. All prior production gates remain open.

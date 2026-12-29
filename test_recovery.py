@@ -232,3 +232,65 @@ class Recovery(unittest.TestCase):
         self.assertRaises(Closed, self.settle, ident, proof)
         self.assertRaises(Closed, self.proof, ident)
         self.assertTrue(g.denied(self.f.one.asset))
+
+    def test_e59_restoration_cannot_reuse_release_decisions(self):
+        g = self.g
+        g.hold(self.f.one.asset)
+        self.recover()
+        snap = g.current()
+        image = g.store.snapshot()
+        preserved = [c.snapshot() for c in (g.holds, g.decisions, g.processing.state)]
+        g.approve_release(snap, "operations", 1)
+        g.approve_release(snap, "privacy", 2)
+        del g.store.value[self.f.one.generation]
+        self.assertRaises(Closed, g.release, snap)
+        g.store.restart(image)
+        self.assertEqual(g.verify_inventory(), 2)
+        self.assertFalse(g.approvals)
+        self.assertRaises(Closed, g.release, snap)
+        g.approve_release(snap, "operations", 1)
+        self.assertRaises(Closed, g.release, snap)
+        g.approve_release(snap, "privacy", 1)
+        self.assertRaises(Closed, g.release, snap)
+        g.approve_release(snap, "privacy", 2)
+        g.release(snap)
+        self.assertEqual(g.current().mode, "live")
+        self.assertEqual(preserved, [c.snapshot() for c in (g.holds, g.decisions, g.processing.state)])
+
+    def test_e59_standalone_inventory_retires_approvals(self):
+        g = self.g
+        self.recover()
+        snap = g.current()
+        image = g.store.snapshot()
+        for fault in ("missing", "unexpected", "substituted"):
+            with self.subTest(fault=fault):
+                g.approve_release(snap, "privacy", 1)
+                g.approve_release(snap, "operations", 2)
+                key = self.f.one.generation
+                if fault == "missing":
+                    del g.store.value[key]
+                elif fault == "unexpected":
+                    extra = uuid4()
+                    g.store.value[extra] = replace(g.store.value[key], version=extra)
+                else:
+                    g.store.value[key] = replace(g.store.value[key])
+                self.assertRaises(Closed, g.verify_inventory)
+                self.assertFalse(g.approvals)
+                self.assertRaises(Closed, g.verify_inventory)
+                g.store.restart(image)
+                self.assertRaises(Closed, g.release, snap)
+
+    def test_e59_no_approval_during_discrepancy(self):
+        g = self.g
+        self.recover()
+        snap = g.current()
+        image = g.store.snapshot()
+        g.approve_release(snap, "privacy", 1)
+        del g.store.value[self.f.one.generation]
+        self.assertRaises(Closed, g.approve_release, snap, "operations", 2)
+        self.assertFalse(g.approvals)
+        g.store.restart(image)
+        g.approve_release(snap, "operations", 2)
+        self.assertRaises(Closed, g.release, snap)
+        g.approve_release(snap, "privacy", 1)
+        g.release(snap)

@@ -91,9 +91,20 @@ class RecoveryGate(a.Gate):
         super()._commit(expected, *changes, advance=advance)
 
     def _inventory(self):
-        super()._inventory()
-        require(self.inventory.value == _copies(self.jobs.value, self.store.value,
-                                                self.orphans.value))
+        try:
+            super()._inventory()
+            require(self.inventory.value == _copies(self.jobs.value, self.store.value,
+                                                    self.orphans.value))
+        except Closed:
+            # Restoring an identical image can restore the same checkpoint.
+            # Retire both decisions even when the cell heads never changed.
+            self.approvals.clear()
+            raise
+
+    def approve_release(self, expected, role, operator):
+        with self.lock:
+            self.verify_inventory()
+            super().approve_release(expected, role, operator)
 
     def verify_inventory(self):
         with self.lock:
