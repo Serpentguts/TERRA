@@ -203,3 +203,42 @@ class BudgetTests(TestCase):
         m.render(k, fresh)
         m.promote(self.ticket("promote"), k, fresh)
         self.assertEqual(m.jobs.value[k].state, "ready")
+
+    def test_key_rotation_with_spare_capacity(self):
+        m = self.m
+        m.seed(self.scope, "b")
+        self.seed((1, 3), "other-workspace")
+        self.seed((4, 2), "other-principal")
+        self.seed((4, 3), "independent")
+        for _ in range(6):
+            self.fail()
+        for i, (scope, asset) in enumerate([
+                (self.scope, "a"), (self.scope, "b"),
+                ((1, 3), "other-workspace"), ((4, 2), "other-principal")]):
+            key = (*scope, 40+i)
+            ticket = self.ticket("upload", scope, asset)
+            self.assertEqual(m.reserve(ticket, key, self.plan), "reserved")
+            self.assertRaises(Closed, m.claim, self.ticket("upload", scope, asset), key)
+            self.assertEqual(m.jobs.value[key].attempts, 0)
+        scope = (4, 3)
+        key = (*scope, 50)
+        m.reserve(self.ticket("upload", scope, "independent"), key, self.plan)
+        for _ in range(2):
+            self.fail(key, scope, "independent")
+        self.assertRaises(Closed, m.claim, self.ticket("upload", scope, "independent"), key)
+        self.assertEqual(m.processing.state.value["totals"][0, "system", None, 0], 3120)
+
+    def test_only_consecutive_failed_image_is_suppressed(self):
+        m = self.m
+        lease = self.start()
+        g = m.jobs.value[self.key].source
+        good = m.store.value[g]
+        a = replace(good, data=self.bad)
+        b = replace(good, data=ac.fixture(64, 64, 33))
+        with patch.object(ac, "sha256", wraps=ac.sha256) as digest:
+            for image in (a, a, b, a):
+                m.store.value[g] = image
+                self.assertRaises(Closed, m.quarantine, self.key, lease)
+            self.assertEqual(digest.call_count, 3)
+        m.store.value[g] = good
+        m.quarantine(self.key, lease)
