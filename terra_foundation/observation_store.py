@@ -243,9 +243,17 @@ def _receipt(c, key, *, replay=False):
     return Receipt(key["operation"], row["action"], ref), current, row.get("consent_event")
 
 
-def _replay(c, key, cmd, event):
+def _unmanaged(c, target):
+    events = metadata.tables["association_events"]
+    if c.scalar(sa.select(events.c.revision).where(events.c.observation_id == target).limit(1)):
+        raise Conflict()
+
+
+def _replay(c, key, cmd, event, *, managed=False):
     receipt, row, used = _receipt(c, key, replay=True)
     ref = receipt.result
+    if not managed:
+        _unmanaged(c, row["observation_id"])
     if (not ref or receipt.action != cmd.action or used != event
             or (cmd.target is not None and cmd.target != ref.observation_id)
             or cmd.expected + 1 != ref.revision or row["revision"] != ref.revision
@@ -260,6 +268,35 @@ def _replay(c, key, cmd, event):
     return receipt
 
 
+def _persist(c, actor, request, cmd, key, target, consent_event):
+    ref = Revision(target, cmd.expected + 1)
+    values = _fields(cmd)
+    if cmd.target is None:
+        c.execute(observations.insert().values(
+            id=target, owner_ref="account:" + str(target), client_id=str(cmd.operation), **values))
+        c.execute(auth.owners.insert().values(observation_id=target, actor=actor))
+        c.execute(heads.insert().values(observation_id=target, workspace=request.workspace,
+                                       revision=1, withdrawn=False))
+    else:
+        changed = c.execute(heads.update().where(
+            heads.c.observation_id == target, heads.c.revision == cmd.expected,
+            heads.c.withdrawn.is_(False)).values(
+                revision=ref.revision, withdrawn=cmd.action == "withdraw"))
+        if changed.rowcount != 1:
+            raise Stale()
+        if c.execute(observations.update().where(
+                observations.c.id == target).values(**values)).rowcount != 1:
+            raise Conflict()
+    # One unique consent event per revision. A collision aborts the whole write.
+    recorded = c.scalar(insert(revisions).values(
+        **key, observation_id=target, revision=ref.revision, action=cmd.action,
+        committed=auth._now(c), consent_event=consent_event
+    ).on_conflict_do_nothing().returning(revisions.c.operation))
+    if recorded is None:
+        raise Conflict()
+    return ref
+
+
 class Store:
     def __init__(self, engine, *, trusted_origin, synthetic_approvals: SyntheticApprovals | None = None):
         require_private_logging(engine)
@@ -267,7 +304,7 @@ class Store:
         self.origin = trusted_origin
         self.approvals = synthetic_approvals
 
-    def _run(self, request, action, work):
+    def _run(self, request, action, work, *, final=None):
         # Workspace owner authority is provisioned explicitly with resource=workspace.
         # Never infer authority from a legacy owner_ref or a grant for another object.
         def resource(c):
@@ -292,6 +329,8 @@ class Store:
                     if conflict is not None:
                         raise conflict()
                     auth._record(c, actor, "observation_" + action.value, outcome)
+                    if final is not None:
+                        final(c, actor)
                     committing = action == auth.Action.EDIT_OWN
                 return result
             except (auth.Denied, Conflict, ValueError) as exc:
@@ -353,36 +392,13 @@ class Store:
             target = cmd.target or uuid4()
             if cmd.target:
                 row = _owner_row(c, actor, request.workspace, target)
+                _unmanaged(c, target)
                 if row["withdrawn"]:
                     raise Conflict()
                 if row["revision"] != cmd.expected:
                     raise Stale()
             self._consent(c, actor, request, cmd, consent_event)
-            ref = Revision(target, cmd.expected + 1)
-            values = _fields(cmd)
-            if cmd.target is None:
-                c.execute(observations.insert().values(
-                    id=target, owner_ref="account:" + str(target), client_id=str(cmd.operation), **values))
-                c.execute(auth.owners.insert().values(observation_id=target, actor=actor))
-                c.execute(heads.insert().values(observation_id=target, workspace=request.workspace,
-                                               revision=1, withdrawn=False))
-            else:
-                changed = c.execute(heads.update().where(
-                    heads.c.observation_id == target, heads.c.revision == cmd.expected,
-                    heads.c.withdrawn.is_(False)).values(
-                        revision=ref.revision, withdrawn=cmd.action == "withdraw"))
-                if changed.rowcount != 1:
-                    raise Stale()
-                if c.execute(observations.update().where(
-                        observations.c.id == target).values(**values)).rowcount != 1:
-                    raise Conflict()
-            # One unique consent event per revision. A collision aborts the whole write.
-            recorded = c.scalar(insert(revisions).values(
-                **key, observation_id=target, revision=ref.revision, action=cmd.action,
-                committed=auth._now(c), consent_event=consent_event
-            ).on_conflict_do_nothing().returning(revisions.c.operation))
-            if recorded is None:
-                raise Conflict()
+            ref = _persist(c, actor, request, cmd, key, target, consent_event)
             if consent_event is not None:
                 self._consent(c, actor, request, cmd, consent_event)
             return Receipt(cmd.operation, cmd.action, ref), "allowed"
