@@ -23,7 +23,7 @@ Approved for architecture only. Use synthetic provider-independent adapters, imm
 | 02.3.1 | Synthetic custody schema and policy only. Define registry, independent restriction markers, recovery epochs, generation and replica fencing, hold and deletion states. Build independently failure-injecting simulators before any upload. | E01, E14, E15, E18, E20, E21, E22, E23, E24, E27, E28, E29, E30, E34, E36, E37, E38, E39, E41, E42, E43, E44 as model contracts |
 | 02.3.2 | Bounded simulated uploads, quarantine, verification and orphan accounting. Require the preceding gates before creating external test objects. | E02, E03, E04, E05, E06 staging, E23, E24, E25, E31 |
 | 02.3.3 | Transactional membership, evidence-context consent, retraction and guarded delivery against independent simulators | E06, E07, E08, E11, E16, E21, E22, E26, E33, E35, E40 |
-| 02.3.4 | Fenced disposal, retention, replica migration and isolated disaster drills | E10, E12, E13, E20, E27, E28, E29, E30, E34, E36 |
+| 02.3.4 | Fenced disposal, retention, replica migration and isolated disaster drills | E10, E12, E13, E20, E27, E28, E29, E30, E34, E36, E53-E60 |
 | 02.3.5 | Full synthetic integration, compatibility, shared devices and independent corrective review | E01 through E44 including E09 and E32. E17 and E19 require disabled-path checks only until separately approved. |
 
 Each increment needs independent corrective review. A fake inspector or journal cannot qualify a production provider. Full inference and multipart tests E17 and E19 precede their respective future capabilities. Leave real imports, review workflows, rewards, providers and release readiness under the existing [phase plan](SPRINT-02-0-CONTRACTS.md).

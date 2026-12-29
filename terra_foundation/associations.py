@@ -164,13 +164,20 @@ class Gate(Acquisition):
         if verify:
             return self._verified(key, job, "status", (job.output, DERIVED))[0]
 
-    def _stage(self, key, entry, snap):
+    def _admit_chunk(self, snap, db, identity, offset, size):
+        self._commit(snap, (self.primary, db))
+
+    def _attempt_changes(self, key, entry, snap, command):
+        return ()
+
+    def _stage(self, key, entry, snap, command):
         policy = deepcopy(self.policy.value)
         for item in entry.removed:
             epochs = policy["epochs"]
             epochs[item.asset] = epochs.get(item.asset, 0) + 1
         self._commit(snap, self._reserve(key, ("association", entry.ref)),
-                     (self.journal, {**self.journal.value, key: entry}), (self.policy, policy))
+                     (self.journal, {**self.journal.value, key: entry}), (self.policy, policy),
+                     *self._attempt_changes(key, entry, snap, command))
 
     def _abort(self, key):
         # Only invoked for a confirmed noncommit by this still-fenced writer.
@@ -363,7 +370,7 @@ class Associations:
                                 for g, image in state["pinned"].items()))
                 gate.applied[state["key"]] = (intent.previous, intent.selected)
                 state["staging"] = True
-                gate._stage(state["key"], entry, state["snap"])
+                gate._stage(state["key"], entry, state["snap"], intent.command.action)
 
         with gate.lock:
             try:
@@ -424,7 +431,7 @@ class Associations:
             # No database lock across egress. Each call admits exactly one chunk.
             db = deepcopy(gate.primary.value)
             db["streams"][member.asset] = chunk.acknowledgement
-            gate._commit(state["snap"], (gate.primary, db))
+            gate._admit_chunk(state["snap"], db, state["identity"], state["offset"], len(chunk.data))
             gate.cursors[member.asset] = (state["identity"], chunk.acknowledgement,
                                           state["offset"])
             return chunk
