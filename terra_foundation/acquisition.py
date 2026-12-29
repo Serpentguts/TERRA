@@ -3,7 +3,8 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-from .custody_model import Cell, Closed, Model, require, scoped
+from .custody_model import Cell, Closed, Model, Unknown, require, scoped
+from .processing import Processing
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,8 @@ class Object:
     version: UUID
     data: bytes = field(repr=False)
     custody: str = "transient-quarantine"
+    # New adapter images (including fixture repairs) get a new negative-cache token.
+    image: UUID = field(default_factory=uuid4, init=False, compare=False, repr=False)
 
 
 class MemoryAdapter(Cell):
@@ -130,6 +133,7 @@ class Job:
     until: int = 0
     lineage: Lineage = None
     attempts: int = 0
+    inspections: int = 0
     transferred: int = 0
     hash_ticks: int = 0
 
@@ -140,6 +144,7 @@ class Acquisition(Model):
 
     def __init__(self, adapter=MemoryAdapter):
         super().__init__()
+        self.processing = Processing(FILE.ticks)
         self.jobs = Cell({})
         self.store = adapter()
         self.orphans = Cell({})
@@ -150,11 +155,31 @@ class Acquisition(Model):
         self.limits = dict(principal=scale(FILE, 6), workspace=scale(FILE, 6),
                            system=scale(FILE, 8))
 
+    def current(self):
+        with self.lock:
+            try:
+                self.processing.check(self.clock)
+            except Closed:
+                self.approvals.clear()
+                raise
+            return super().current()
+
+    def _verified(self, key, job, phase, *versions):
+        # Meter metadata never substitutes for an actual immutable-generation reread.
+        image = tuple(self.store.value[v].image for v, _ in versions)
+        self.processing.spend(self.clock, key, job, phase, image)
+        try:
+            return tuple(self.store.verify(v, job.plan, kind) for v, kind in versions)
+        except Closed:
+            self.processing.reject(self.clock, key, job, phase, image)
+            raise
+
     def _inventory(self):
         """Trusted simulator cross-check, never an owner-visible listing."""
         expected = set(self.orphans.value)
         for job in self.jobs.value.values():
-            if job.state in ("written", "quarantined", "inspecting", "candidate", "ready"):
+            if job.state in ("written", "quarantined", "inspecting", "candidate", "ready",
+                             "render_failed", "uncertain_output"):
                 expected.add(job.source)
             if job.state in ("candidate", "ready"):
                 expected.add(job.output)
@@ -230,9 +255,15 @@ class Acquisition(Model):
             job = self._guard(work, key, work.purpose)
             upload = work.purpose == "upload"
             require(job and job.state == ("reserved" if upload else "quarantined"))
-            require(self.clock < job.deadline and job.attempts < 6)
+            require(self.clock < job.deadline)
+            if upload:
+                require(job.attempts < 6)
+                self.processing.capacity(self.clock, key, job.plan)
+            else:
+                require(job.inspections < 5)
             lease = uuid4()
-            job = replace(job, lease=lease, attempts=job.attempts+1,
+            job = replace(job, lease=lease, attempts=job.attempts + int(upload),
+                          inspections=job.inspections + int(not upload),
                           until=min(job.deadline, job.uploader[2], work.expiry, self.clock + job.plan.cost.ticks + 2),
                           state="uploading" if upload else "inspecting",
                           source=uuid4() if upload else job.source,
@@ -267,43 +298,55 @@ class Acquisition(Model):
                               hash_ticks=job.hash_ticks + cost.ticks)
             require(charged.transferred <= job.attempts * cost.compressed
                     and charged.hash_ticks <= job.attempts * cost.ticks)
+            self.processing.spend(self.clock, key, job, "upload")
             data = b"".join(chunks)
             try:
                 require(sha256(data).digest() == job.plan.digest)
                 require(inspect(data) == cost)
+                change = self.store.create(job.source, data, RAW)
+            except Unknown:
+                # No inference of absence or retry of an uncertain adapter write.
+                self._save(snap, key, replace(charged, state="uncertain", lease=None))
+                raise
             except Closed:
                 # Fence even on response loss. Reconcile before spending a fresh lease.
                 self._save(snap, key, replace(charged, state="failed", lease=None,
                                               source=None, until=self.clock))
                 raise
             self._save(snap, key, replace(charged, state="written"),
-                       self.store.create(job.source, data, RAW), worker=work)
+                       change, worker=work)
 
     def quarantine(self, key, lease):
         with self.lock:
             job, _, snap = self._worker(key, lease)
             require(job.state == "written")
-            self.store.verify(job.source, job.plan, RAW)
+            self._verified(key, job, "quarantine", (job.source, RAW))
             self._save(snap, key, replace(job, state="quarantined", lease=None))
 
     def render(self, key, lease):
         with self.lock:
             job, work, snap = self._worker(key, lease)
             require(job.state == "inspecting")
-            data = self.store.verify(job.source, job.plan, RAW)
+            data, = self._verified(key, job, "render", (job.source, RAW))
             # No ancillary fields are copied. Identity transform on a single synthetic plane.
             output = b"SIM1" + bytes((data[4], data[5])) + data[6:]
             require(inspect(output) == job.plan.cost)
-            self._save(snap, key, replace(job, state="candidate"),
-                       self.store.create(job.output, output, DERIVED), worker=work)
+            try:
+                change = self.store.create(job.output, output, DERIVED)
+            except Unknown:
+                self._save(snap, key, replace(job, state="uncertain_output", lease=None))
+                raise
+            except Closed:
+                self._save(snap, key, replace(job, state="render_failed", until=self.clock))
+                raise
+            self._save(snap, key, replace(job, state="candidate"), change, worker=work)
 
     def promote(self, work, key, lease):
         with self.lock:
             job = self._guard(work, key, "promote")
             _, _, snap = self._worker(key, lease)
             require(job.state == "candidate")
-            self.store.verify(job.source, job.plan, RAW)
-            self.store.verify(job.output, job.plan, DERIVED)
+            self._verified(key, job, "promote", (job.source, RAW), (job.output, DERIVED))
             self._save(snap, key, replace(job, state="ready", lease=None,
                                           lineage=Lineage(job.source, job.output)))
 
@@ -313,7 +356,7 @@ class Acquisition(Model):
             job = self._guard(work, key, work.purpose)
             require(job and job.state != "released")
             if job.state == "ready":
-                self.store.verify(job.output, job.plan, DERIVED)
+                self._verified(key, job, "status", (job.output, DERIVED))
             phase = "inspect" if job.output else "upload"
             return job.state, job.lease if work.purpose == phase else None
 
@@ -321,11 +364,13 @@ class Acquisition(Model):
         """Fence expired attempts. Preserve all written residue, including unknown writes."""
         with self.lock:
             job = self._guard(work, key, "inventory")
-            require(job and job.state != "ready")
+            require(job and job.state not in ("ready", "uncertain", "uncertain_output"))
             if job.state == "released":
                 return
             require(self.clock >= job.until and job.asset not in self.holds.value)
-            stopped = (self.clock >= min(job.deadline, job.uploader[2]) or job.attempts >= 6
+            inspecting = job.output is not None or job.state == "quarantined"
+            exhausted = job.inspections >= 5 if inspecting else job.attempts >= 6
+            stopped = (self.clock >= min(job.deadline, job.uploader[2]) or exhausted
                        or job.epochs != self._epochs(work)
                        or self.primary.value["grants"].get((work.scope, "upload")) != job.uploader)
             require(stopped or job.lease is not None or job.state == "failed")
@@ -341,7 +386,7 @@ class Acquisition(Model):
                     orphans[version] = key, Cost(length, 0, 0, length, 0, output, 0, 1, length)
                 else:
                     # Only a never-written lease can be refunded on a missing entry.
-                    require(job.state in ("uploading", "inspecting"))
+                    require(job.state in ("uploading", "inspecting", "render_failed"))
                     require(version == (job.output or job.source))
             if not stopped:
                 self._budget(key, job.plan.cost, residue=orphans)
