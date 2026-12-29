@@ -237,3 +237,107 @@ class Disposal(unittest.TestCase):
             d.inspect(self.i, key)
             list(pool.map(lambda _: d.credit(key), range(2)))
             self.assertEqual(d.charged(), 12)
+
+    def test_changed_witness_scalar_types_block_dispatch(self):
+        for field in ("size", "deadline", "grace", "sequence", "approved_at"):
+            with self.subTest(field=field):
+                self.setUp()
+                self.ready()
+                d = self.d
+                head, rows = d.proofs.snapshot()
+                claim = rows[self.key]
+                decision = claim.decision
+                if field == "sequence":
+                    decision = replace(decision, checkpoint=(decision.checkpoint[0], False))
+                elif field == "approved_at":
+                    decision = replace(decision, approved_at=7.0)
+                else:
+                    changed = replace(self.p, **{field: float(getattr(self.p, field))})
+                    decision = replace(decision, allocation=changed)
+                rows[self.key] = replace(claim, decision=decision)
+                d.proofs.restart((head, rows))
+                self.assertRaises(Closed, d.dispatch, self.x, self.key)
+                self.assertIsNone(d.storage.value[self.p][1])
+
+    def test_changed_credit_cannot_erase_remaining_backup_charge(self):
+        for size in (8, 2**53):
+            with self.subTest(size=size):
+                self.p = replace(self.p, size=size)
+                self.b = replace(self.b, size=1)
+                self.d = d = Drill(self.scope, (self.p, self.b), self.roles)
+                d.advance(7)
+                self.ready()
+                d.dispatch(self.x, self.key)
+                d.inspect(self.i, self.key)
+                d.credit(self.key)
+                original = d.ledger.snapshot()
+                head, rows = d.ledger.snapshot()
+                rows[self.p] = float(size)
+                d.ledger.restart((head, rows))
+                self.assertRaises(Closed, d.certified)
+                self.assertRaises(Closed, d.charged)
+                d.ledger.restart(original)
+                self.assertFalse(d.certified())
+                self.assertEqual(d.charged(), 1)
+
+    def test_barrier_settlement_during_declared_loss(self):
+        for kind in ("link", "lease", "stream", "repair", "intent", "recovery", "relocation"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                d = self.d
+                image = d.storage.value[self.p][0]
+                d.reference(kind, True)
+                d.lose_copy(self.p)
+                self.assertRaises(Closed, self.reserve)
+                if kind != "link":
+                    self.assertRaises(Closed, d.approve_repair, self.a, self.p)
+                d.reference(kind, False)
+                key = d.approve_repair(self.a, self.p)
+                self.assertRaises(Closed, d.repair, self.x, key, uuid4())
+                d.repair(self.x, key, image)
+                self.assertEqual(d.charged(), 24)
+                self.assertEqual(d.effects(), 0)
+
+    def test_linked_repair_preserves_membership_and_hold(self):
+        d = self.d
+        image = d.storage.value[self.p][0]
+        d.reference("link", True)
+        d.lose_copy(self.p)
+        old = d.approve_repair(self.a, self.p)
+        d.reference("intent", True)
+        d.registry.offline = True
+        self.assertRaises(Closed, d.reference, "intent", False)
+        d.registry.offline = False
+        d.reference("intent", False)
+        self.assertRaises(Closed, d.repair, self.x, old, image)
+        hold = d.hold(self.h, "legal")
+        d.repair(self.x, d.approve_repair(self.a, self.p), image)
+        self.assertRaises(Closed, self.reserve)
+        d.reference("link", False)
+        self.assertRaises(Closed, self.reserve)
+        d.release(self.r, hold)
+        self.ready()
+
+    def test_repair_requires_exact_remaining_inventory(self):
+        d = self.d
+        d.reference("lease", True)
+        d.lose_copy(self.p)
+        head, rows = d.storage.snapshot()
+        backup = rows.pop(self.b)
+        rows[replace(self.b, size=12.0)] = backup
+        d.storage.restart((head, rows))
+        self.assertRaises(Closed, d.reference, "lease", False)
+        self.assertRaises(Closed, d.approve_repair, self.a, self.p)
+
+    def test_approval_tick_survives_lost_response_and_later_replay(self):
+        d = self.d
+        d.registry.lose_reply = True
+        self.assertRaises(Unknown, self.reserve)
+        d.advance(50)
+        self.reserve()
+        self.assertEqual(d.registry.value[self.key].approved_at, 7)
+        d.claim(self.key)
+        d.witness(self.key)
+        self.assertEqual(d.proofs.value[self.key].decision.approved_at, 7)
+        d.fence("privacy")
+        self.assertRaises(Closed, d.dispatch, self.x, self.key)

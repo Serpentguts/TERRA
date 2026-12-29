@@ -1,5 +1,5 @@
 """Closed synthetic dependency family. No acquired media or live capacity is mutated."""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from threading import RLock
 from uuid import UUID, uuid4
 
@@ -30,6 +30,7 @@ class Decision:
     reason: str
     checkpoint: tuple
     approver: UUID
+    approved_at: int
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,24 @@ class Claim:
     operation: UUID
     decision: Decision
     token: UUID
+
+
+def _exact(actual, expected):
+    """Compare against a supervisor image without Python numeric coercion."""
+    if type(actual) is not type(expected):
+        return False
+    if type(expected) in (Allocation, Claim, Decision):
+        return all(_exact(getattr(actual, f.name), getattr(expected, f.name))
+                   for f in fields(expected))
+    if type(expected) is tuple:
+        return len(actual) == len(expected) and all(
+            _exact(a, b) for a, b in zip(actual, expected))
+    if type(expected) is dict:
+        # Ordinary lookup alone would accept a numerically equal, mistyped key.
+        return len(actual) == len(expected) and all(
+            any(_exact(k, key) and _exact(v, value) for k, v in actual.items())
+            for key, value in expected.items())
+    return type(expected) in (UUID, str, int, type(None)) and actual == expected
 
 
 class Drill:
@@ -81,10 +100,12 @@ class Drill:
         self._anchors = {c: c.snapshot() for c in (
             self.registry, self.catalog, self.proofs, self.storage, self.absence, self.ledger)}
 
-    def _check(self):
-        require(not self._missing)
-        for cell, image in self._anchors.items():
-            require(not cell.offline and cell.snapshot() == image)
+    def _check(self, *, allow_declared_loss=False):
+        require(allow_declared_loss or not self._missing)
+        for cell, (head, image) in self._anchors.items():
+            if cell is self.storage and self._missing:
+                image = {a: v for a, v in image.items() if a not in self._missing}
+            require(not cell.offline and _exact(cell.head, head) and _exact(cell.value, image))
 
     def _write(self, cell, key, value):
         cell.value = {**cell.value, key: value}
@@ -107,11 +128,9 @@ class Drill:
 
     def _repairable(self, allocation):
         require(type(allocation) is Allocation and any(a is allocation for a in self._missing))
-        require(not self._refs and not self.catalog.value)
-        for cell, (head, image) in self._anchors.items():
-            if cell is self.storage:
-                image = {a: v for a, v in image.items() if a != allocation}
-            require(not cell.offline and cell.head == head and cell.value == image)
+        self._check(allow_declared_loss=True)
+        # Identical repair preserves an existing link. All other barriers must drain.
+        require(self._refs <= {"link"} and not self.catalog.value)
 
     def approve_repair(self, actor, allocation):
         with self._lock:
@@ -188,7 +207,8 @@ class Drill:
                 require(not self.catalog.value and not self.retracted() and not self._refs.intersection(
                     {"intent", "recovery", "relocation", "repair"}))
             if not active:
-                self._check()
+                # The trusted fixture attests that the last dependency ended.
+                self._check(allow_declared_loss=True)
                 require(kind in self._refs)
             (self._refs.add if active else self._refs.remove)(kind)
             self._event(kind, active)
@@ -210,10 +230,12 @@ class Drill:
                     any(allocation is a for a in self._manifest))
             require(type(policy) is str and policy == "fixture-expiry" and
                     type(reason) is str and reason == "expired" and key not in self._aborted)
+            prior = self.registry.value.get(key)
             decision = Decision(self._scope, allocation, policy, reason,
-                                self._checkpoint(), actor.principal)
-            if key in self.registry.value:
-                require(self.registry.value[key] == decision)
+                                self._checkpoint(), actor.principal,
+                                prior.approved_at if prior else self._time)
+            if prior is not None:
+                require(_exact(prior, decision))
                 return
             self._eligible(decision)
             require(all(c.decision.allocation != allocation for c in self.catalog.value.values()))
@@ -246,14 +268,14 @@ class Drill:
             claim = self.catalog.value[key]
             if key not in self.proofs.value:
                 self._write(self.proofs, key, claim)
-            require(self.proofs.value[key] == claim)
+            require(_exact(self.proofs.value[key], claim))
             return claim.token
 
     def _issued(self, key):
         self._check()
         require(type(key) is UUID and key in self.catalog.value)
         claim = self.catalog.value[key]
-        require(self.proofs.value.get(key) == claim)
+        require(_exact(self.proofs.value.get(key), claim))
         return claim, claim.decision.allocation
 
     def dispatch(self, actor, key):
@@ -279,7 +301,7 @@ class Drill:
     def credit(self, key):
         with self._lock:
             claim, a = self._issued(key)
-            require(self.absence.value.get(a) == claim)
+            require(_exact(self.absence.value.get(a), claim))
             if a not in self.ledger.value:
                 self._write(self.ledger, a, a.size)
 
@@ -296,4 +318,15 @@ class Drill:
     def certified(self):
         with self._lock:
             self._check()
-            return not self._holds and not self._refs and self.charged() == 0
+            if self._holds or self._refs:
+                return False
+            for allocation in self._manifest:
+                proof = self.absence.value.get(allocation)
+                if proof is None or allocation not in self.ledger.value:
+                    return False
+                require(_exact(proof.decision.allocation, allocation))
+                require(_exact(self.catalog.value.get(proof.operation), proof))
+                require(_exact(self.proofs.value.get(proof.operation), proof))
+                require(_exact(self.storage.value[allocation][1], proof.token))
+                require(_exact(self.ledger.value[allocation], allocation.size))
+            return True
