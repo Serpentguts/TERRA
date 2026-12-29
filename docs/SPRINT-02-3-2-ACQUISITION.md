@@ -1,6 +1,6 @@
 # Sprint 02.3.2 | Bounded acquisition review
 
-See [02.3.2.1 corrections and verification](SPRINT-02-3-2-1-REMEDIATION.md) for the current behavior.
+See [02.3.2.2 processing rules](SPRINT-02-3-2-2-PROCESSING.md) and [02.3.2.1 eligibility](SPRINT-02-3-2-1-REMEDIATION.md) for current behavior.
 
 Baseline v0.2.0-evidence.1 at a059e19817a1416a5b22c19084b2514c77e8fba0.
 Read the [architecture](SPRINT-02-3-0-ARCHITECTURE.md), [lifecycle](SPRINT-02-3-0-CONTRACTS.md),
@@ -51,7 +51,7 @@ Per view maxima are 4,102 compressed bytes, 4,096 pixels, 16,396 modeled memory 
 8,204 scratch bytes, 65 processing ticks, 4,102 output bytes, 8,204 stored bytes, one slot
 and two potential orphan objects. Principal and workspace limits each equal six maximum views,
 system limit eight. All dimensions accumulate independently. A replacement must also fit alongside
-any retained residue. Six claims maximum per operation. A lease expires at the earliest grant,
+any retained residue. Six transfer and five inspection claims maximum per operation. A lease expires at the earliest grant,
 180-tick reservation deadline or work allowance plus two handoff ticks. A trusted driver advances
 the synthetic clock. No real wall-time, CPU, Python heap, process or sandbox enforcement.
 Ready jobs conservatively keep their entire reservation. Written quarantine is private and retained
@@ -99,9 +99,9 @@ the 02.3 roadmap. A gate identifies required verification, not permission to pro
 |---|---|---|---|
 | E01 | P | Scope and foreign lease checks. Real sessions and all phases pending | .2 repeat |
 | E02 | P | Strict SIM1 structure and clean output. Actual JPEG, preview and warning UI pending | .2 repeat |
-| E03 | P | Cumulative transfer and tick charges, bounded failures and slot races. OS enforcement pending | .2 repeat |
-| E04 | P | Corruption reread and symbolic isolation. Actual delivery and repair pending | .2 repeat |
-| E05 | P | Failed leases fenced through lost responses. Independent store crashes pending | .2 repeat |
+| E03 | P | Scoped processing, fixed-window limits and reusable capacity. OS limits pending | .2 repeat |
+| E04 | P | Metered corrupt rereads and bounded repair. Actual media delivery and repair pending | .2 repeat |
+| E05 | P | Adapter refusal, unknown outcomes and sixth transfer completion. Independent external writes pending | .2 repeat |
 | E06 | P | Six interrupted synthetic views. Ordered association and manifest recovery pending | .2/.3 |
 | E07 | D | Competing observation links | .3 |
 | E08 | P | Synthetic addition approval expiry and wrong revision. No spatial mutation | .3 |
@@ -127,7 +127,7 @@ the 02.3 roadmap. A gate identifies required verification, not permission to pro
 | E28 | P | Old primary blocks retry until witness matches. Missing-byte repair deferred | .4 |
 | E29 | P | Old ticket and grant invalidation. Actual queued workers deferred | .4 |
 | E30 | P | Stale delete after cutover and rollback rejected. Physical delete fencing deferred | .4 |
-| E31 | P | Duplicate charge and failed refund controls. Actual sandbox crash pending | .2 repeat |
+| E31 | P | Witnessed processing debits and separate completion allowance. Physical enforcement pending | .2 repeat |
 | E32 | D | Authenticated browser history and previews | .5 |
 | E33 | P | Multi-parent suppression. No ledger integration | .3 |
 | E34 | M | Opaque transformation preserved, calibration erased and old image blocked | .4 |
