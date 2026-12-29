@@ -30,7 +30,7 @@ class AuthorityReview(unittest.TestCase):
 
     def claim(self):
         for state in ("eligible", "authorized", "deleting"):
-            result = self.m.dispose(self.m.current(), "A", state, operation="k")
+            result = self.m.dispose(self.m.current(), "A", state, operation="k" if state == "deleting" else None)
         return result
 
     def approvals(self):

@@ -81,7 +81,7 @@ class CanonicalCustody(unittest.TestCase):
 
     def claim(self, m):
         for stage in ("eligible", "authorized", "deleting"):
-            claim = m.dispose(m.current(), "leaf", stage, operation="remove")
+            claim = m.dispose(m.current(), "leaf", stage, operation="remove" if stage == "deleting" else None)
         return claim
 
     def test_e51_pending_after_claim_or_absence(self):

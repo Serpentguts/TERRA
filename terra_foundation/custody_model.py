@@ -142,6 +142,8 @@ def valid_claim(value):
 
 class Model:
     """Trusted fixture driver. Only opaque synthetic IDs. Never a provider adapter."""
+    actions = ()
+
     def __init__(self):
         self.lock = RLock()
         self.clock = 0
@@ -153,7 +155,7 @@ class Model:
         self.holds = Cell({})
         self.disposal = Cell({})
         self.primary = Cell(dict(owners={}, bindings={}, versions={}, parents={}, lineage={},
-                                 grants={}, receipts={}, used=set(), streams={}, additions={}))
+                                 grants={}, receipts={}, used=set(), streams={}, additions={}, legacy=set()))
         self.objects = Cell({})
         self.replica = Cell(1)
         self.control = Cell((1, "live"))
@@ -215,7 +217,7 @@ class Model:
 
     def cutover(self, expected):
         with self.lock:
-            require(expected.mode == "migration" and not self.primary.value["streams"])
+            require(valid_snapshot(expected) and expected.mode == "migration" and not self.primary.value["streams"])
             require(all(v[0] in ("reconciled", "rejected", "retired")
                         for v in self.registry.value.values()))
             self._commit(expected, (self.replica, expected.mapping + 1),
@@ -229,7 +231,7 @@ class Model:
 
     def release(self, expected):
         with self.lock:
-            require(expected.mode == "recovery" and valid_snapshot(expected) and self.current() == expected)
+            require(valid_snapshot(expected) and expected.mode == "recovery" and self.current() == expected)
             people = {self.approvals.get((expected, k)) for k in ("privacy", "operations")}
             require(None not in people and len(people) == 2 and not self.primary.value["streams"])
             require(all(v[0] in ("reconciled", "rejected", "retired")
@@ -303,6 +305,15 @@ class Model:
             self._commit(snap, (self.policy, policy))
 
     def denied(self, scope):
+        """Effective marker denial, including owner and all ancestors."""
+        with self.lock:
+            self.current()
+            target, owner = self._target(scope)
+            return self.directly_denied(owner) or (target != owner and any(
+                self.directly_denied(item) for item in self._dependencies(target)))
+
+    def directly_denied(self, scope):
+        """Direct marker diagnostic only. Never use for admission."""
         with self.lock:
             self.current()
             scope, _ = self._target(scope)
@@ -315,7 +326,8 @@ class Model:
             snap = self.current()
             owner_scope(scope)
             require(identifier(context) and type(until) is int)
-            require(snap.mode == "live" and action in ("promote", "chunk", "add"))
+            require(snap.mode == "live" and type(action) is str
+                    and action in ("promote", "chunk", "add") + self.actions)
             db = deepcopy(self.primary.value)
             grants = db["grants"]
             key = (scope, action)
@@ -366,8 +378,19 @@ class Model:
         return seen
 
     def _available(self, asset):
-        return all(not self.denied(item) and item not in self.disposal.value
+        return all(not self.directly_denied(item) and item not in self.disposal.value
                    for item in self._dependencies(asset))
+
+    def _legacy_eligible(self, asset):
+        """Symbolic effects never establish an acquisition link."""
+        require(self._available(asset))
+
+    def _policy_vector(self, work, assets, *, recorded=None):
+        targets = {work.scope}
+        for asset in assets:
+            targets.update(self._dependencies(asset))
+        policies = work.authority.policies if recorded is None else recorded
+        return frozenset(entry for entry in policies if entry[0] in targets)
 
     def _pending(self, asset):
         targets = self._dependencies(asset)
@@ -383,6 +406,9 @@ class Model:
             require(snap.mode == "live" and identifier(context))
             require(not self.denied(scope) and self._available(asset))
             require(asset not in self.disposal.value)
+            require(type(action) is str)
+            if action in ("chunk", "add"):
+                self._legacy_eligible(asset)
             grant = db["grants"].get((scope, action))
             require(grant and grant[0] == context and grant[2] > self.clock
                     and grant[3] == snap.recovery)
@@ -407,7 +433,8 @@ class Model:
         new = tuple(self._asset(a, work.scope) for a in terms.new)
         require(len(set(old)) == len(old) and len(set(new)) == len(new))
         require(set(old) < set(new) and set(new) - set(old) == {work.asset})
-        require(all(map(self._available, new)))
+        for asset in new:
+            self._legacy_eligible(asset)
         return replace(terms, old=old, new=new)
 
     def admit(self, work, stream=None, *, terms=None):
@@ -415,8 +442,13 @@ class Model:
             require(self._issued(work) and work.authority == self.current())
             require(self.clock < work.expiry)
             db = deepcopy(self.primary.value)
+            require(work.purpose in ("chunk", "add", "promote"))
+            require(stream is None or work.purpose == "chunk")
+            require(terms is None or work.purpose == "add")
             require(work.nonce not in db["used"])
             changes = []
+            self._legacy_eligible(work.asset)
+            db["legacy"].add(work.asset)
             if work.purpose == "chunk":
                 # Synthetic unit chunks, two simultaneous streams globally.
                 require(identifier(stream) and stream not in db["streams"] and len(db["streams"]) < 2)
@@ -428,7 +460,8 @@ class Model:
                 require(approved == terms and self.clock < expiry)
                 key = (*work.scope, terms.operation)
                 changes.append(self._reserve(key, ("add", work.asset)))
-                db["additions"][key] = work.authority.policies
+                db["legacy"].update(terms.new)
+                db["additions"][key] = self._policy_vector(work, terms.new)
                 self.applied[key] = terms
             db["used"].add(work.nonce)
             self._commit(work.authority, (self.primary, db), *changes)
@@ -442,7 +475,10 @@ class Model:
             terms = self._terms(work, terms)
             key = scoped((*work.scope, terms.operation))
             require(self.intents.value.get(key) == ("add", work.asset))
-            require(self.primary.value["additions"].get(key) == work.authority.policies)
+            # Older simulator images held the entire policy set. Project both sides.
+            saved = self.primary.value["additions"].get(key)
+            require(type(saved) is frozenset and self._policy_vector(work, terms.new, recorded=saved)
+                    == self._policy_vector(work, terms.new))
             require(self.applied.get(key) == terms)
             return "committed"
 
@@ -482,11 +518,14 @@ class Model:
             require(type(generation) is GenerationId)
             binding = self.primary.value["versions"].get(generation)
             require(binding and binding.scope == scoped(key)[:2])
+            if key not in self.registry.value:
+                self._legacy_eligible(binding.asset.value)
             changes, advance = [], None
             registry = deepcopy(self.registry.value)
             state, old = registry.get(key, (None, generation))
             require(old == generation and type(key) is tuple and len(key) == 3)
-            require(target is not None)
+            require(type(target) is str and (target == "executing" or work is None))
+            require(abort_proven is False or (target == "rejected" and abort_proven is True))
             if state == target:
                 require(state != "retired")
                 if work is not None:
@@ -574,6 +613,8 @@ class Model:
         with self.lock:
             require(valid_snapshot(expected) and self.current() == expected and expected.mode == "live")
             asset = self._asset(asset)
+            require(type(target) is str and (operation is None or target == "deleting"))
+            require(claim is None or target in ("absent", "verified"))
             # The model lock orders every transition against marker admission.
             # Recording evidence of a prior absence remains separate from disposal.
             require(asset not in self.holds.value and not self._pending(asset))
