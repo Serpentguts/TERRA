@@ -59,7 +59,85 @@ Do not substitute a remote service under SQL locks.
   pending trusted cleanup. A processed chunk may already have left when a restriction wins next.
   Released copies cannot be recalled. No shared cache, URL or queued authorization.
 
-## Local verification
+## Sprint 02.3.3.1 corrective review candidate
+
+Implementation b33d243 builds on 28c3dd0. These results supersede the original run below.
+All changes are internal. Use one trusted simulator per disposable database.
+
+### Replay contract (MEDIUM-01)
+
+Before correction, retransmission succeeded after direct asset withdrawal even though delivery
+was denied. Current command replay now checks the resulting ordered set under the same gate lock
+as restriction admission. A pending or permanent owner, member or ancestor restriction, or
+unavailable dependency, suppresses the result. A removed member cannot veto replay of its own
+retraction. Other assets can remain usable. Minimal historical lookup is unchanged and conveys
+no delivery right.
+
+For pending acknowledgement only, first authenticate and compare the operation, current
+primary revision, consent identifier and saved terms. Reconcile the matching commit once, then
+check restrictions before returning. This separates removal of that operation's own pending
+fence from other restrictions. A conflict here can follow a committed operation and a recorded
+reconciliation. Do not infer rollback or issue a new command. Unknown primary state, lost
+comparison terms and independent authority loss still require trusted recovery.
+
+### Capacity contract (MEDIUM-02)
+
+Six linked members per observation remain the maximum. Before correction, six ready jobs filled
+all six acquisition slots permanently even after authorized removal. In the association simulator
+each aggregate now has one bounded allowance for a retained ready source/derivative pair.
+Only an acknowledged removal with matching asset, generation and hold qualifies. When counting
+active jobs and potential abandoned uploads, exclude at most one such pair per aggregate.
+The pair is neither in flight nor abandoned. Each further retained pair continues to occupy a
+regular slot. These are aggregate allowances, never one credit per removal, command or window.
+
+* Principal and workspace each allow six active slots plus at most one archived pair. The
+  system allows eight active slots plus at most one archived pair. Every scope must fit.
+* All compressed, output, replica, scratch, memory, pixel and tick charges remain, including
+  those of the archived pair. Orphan charges, retry accounting and completion budgets are
+  unchanged. Full-size files may therefore exhaust storage even with a free slot.
+* A free slot is shared within quota. It does not guarantee a particular replacement priority.
+  Claim under the gate lock, preserve interrupted reservations until ordinary reconciliation
+  and refuse admission on exhaustion. A second removal creates no extra capacity. In the
+  six-view test one replacement fits and the next is refused. The removal remains effective.
+  No release, overwrite or deletion of held bytes, originals or lineage follows from pressure.
+
+### Consent (LOW-02)
+
+The older 301-tick ready-item test also encounters the 180-tick upload deadline. The new
+linked-item case isolates the 300-tick approval boundary. Issue fresh approval before trying
+the expired one. Rejection leaves the key free and the fresh event usable for the same exact
+privacy change. Delivery succeeds on the new revision.
+
+### Verification evidence
+
+Six unchanged external review checks went from four passes, one failed expectation and one
+capacity refusal to six passes. All 30 permanent association tests passed including seven new
+cases. The candidate passed 297 Python tests including five live PostGIS with zero resource
+warnings. Empty and populated upgrades to 0007 ran twice each. Alembic detected no drift,
+including after discovery. Before/after snapshots preserved all rows of 17 populated tables
+including 8,500 spatial references. No migration change.
+
+Earlier probes passed 172 acquisition checks, 125 adapted accounting checks, 192 matrix checks,
+32 follow-up cases and the reverse-order check. The original 43-case processing probe still
+reports 39 passes and four LOW-A mismatches. It expects suppression across intervening images. The documented
+consecutive policy hashes A,A,B,A three times at all four stages. Changing just that expectation
+and label in a separate verification copy yielded 43/43. Permanent LOW-A and LOW-B tests remain.
+
+The older catalog probe first met a new FK dependency before reaching the immutable trigger.
+Including referencing association tables in the rollback-only fixture preserved the 23514
+expectation and all 35 checks passed. The locking probe initially invoked Alembic outside the
+configured directory. One retry encountered a database connection timeout. A complete rerun
+from the worktree observed lock contention, denial after revocation and clean schema comparison.
+
+All earlier review gates remain open, including LOW-01, provisional processing limits and
+90-day receipt retention. The local gate and memory adapter model ordering and accounting.
+PostgreSQL enforces the existing transactional catalog constraints. Distributed durability,
+independent recovery, physical resource limits and real media processing remain unverified.
+
+JavaScript passed 94/94 and Chromium passed 23/23 in one run including 28/28 integrity cases.
+The verification commit following b33d243 changes only this document.
+
+## Original 02.3.3 verification
 
 Windows, generated fixtures and disposable PostGIS 16-3.4. Python unittest discovery with live DB
 enabled and ResourceWarning always enabled passed 290/290 including 5 live PostGIS, 23 association
@@ -88,21 +166,21 @@ is demonstrated. No originals are collected. Local files remain under local cust
 
 ## Acceptance register
 
-M means model-level, P partial, D deferred. 20 M, 28 P, 4 D. Inherited rows retain the
+M means model-level, P partial, D deferred. 19 M, 29 P, 4 D. Inherited rows retain the
 02.3.2 gates. E07 remains partial pending broader interleavings, E35 now has an integrated
-order-sensitive replay test. E40 and E42 remain partial. See the 52 specifications
+order-sensitive replay test. E40, E42 and E48 remain partial. See the 52 specifications
 in SPRINT-02-3-0-THREAT-MODEL.md and the corrective register in the planning documents.
 
 | Case | Status | Evidence or remaining work | Gate |
 |---|---|---|---|
 | E01 | P | Owner and workspace negatives plus context rotation. External sessions pending | .3 |
 | E02 | P | Strict SIM1 structure and clean output. Actual JPEG, preview and warning UI pending | .2 repeat |
-| E03 | P | Scoped processing, fixed-window limits and reusable capacity. OS limits pending | .2 repeat |
+| E03 | P | Scoped processing, retained byte caps, bounded archive allowance and fixed windows. OS limits pending | .2 repeat |
 | E04 | P | Corrupted linked bytes rejected, removal survives damage. Repair deferred | .3 |
 | E05 | P | Adapter refusal, unknown outcomes and sixth transfer completion. Independent external writes pending | .2 repeat |
-| E06 | P | Six views, lost acknowledgement and two replays. Manifest recovery deferred | .3 |
+| E06 | P | Six views, bounded replacement, interrupted reservation and lost acknowledgement. Manifest recovery deferred | .3 |
 | E07 | P | Competing claims, reorder versus removal, duplicate and rollback. Wider race matrix pending | .3 |
-| E08 | P | Omitted point, changed point, hidden transition and expiry. Full scheduling matrix pending | .3 |
+| E08 | P | Omitted point, changed point, hidden transition and isolated linked consent expiry. Full scheduling matrix pending | .3 |
 | E09 | D | Authenticated browser switch | .5 |
 | E10 | P | Hold precedence and disposal order. External deletion deferred | .4 |
 | E11 | P | Bounded chunks, marker and withdrawal. External egress and queue cancellation pending | .3 |
@@ -142,7 +220,7 @@ in SPRINT-02-3-0-THREAT-MODEL.md and the corrective register in the planning doc
 | E45 | M | Aborted marker, competing withdrawal, fresh sign-offs | .4 |
 | E46 | M | Claim replay, late hold, replica isolation across M and R | .4 |
 | E47 | M | Complete attempt checkpoints, authorization and loss barriers | .2/.3 |
-| E48 | M | Current exact replay, minimal historical lookup and conflicts | .3 |
+| E48 | P | Related and unrelated markers, pending acknowledgement and historical receipts. Independent closure pending | .3.1 |
 | E49 | M | Typed version binding and foreign scope denial | .2 |
 | E50 | M | Owner and dependency epochs, unrelated reserved and ready controls | .3 |
 | E51 | M | All disposal stages, pending ancestors, competing claim and hold, obsolete map | .4 |
