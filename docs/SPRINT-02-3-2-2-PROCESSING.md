@@ -22,8 +22,9 @@ six-claim limit and the assumption that claim count bounds all hashing.
    cannot establish consumption. No early release, fresh key, grant rotation or job restart refunds it.
 3. The first downstream pass of each phase is tied to the scoped operation and immutable source.
    Repeated phase work and ready status verification instead debit a separate retry pool.
-   A failed reread records its adapter image token(s). The same failed image cannot cause another
-   costly check at that stage. Replacing the image permits a bounded recheck only after normal
+   A failed reread records its adapter image token(s). Only consecutive repeats of the latest
+   rejected image tuple at that stage are suppressed. A, A, B, A can hash three times.
+   Alternation consumes the bounded retry allowance. There is no permanent rejection cache. Replacing the image permits a bounded recheck only after normal
    authorization, deadline, worker, mapping and integrity checks. The token never proves integrity.
    A new candidate always needs exact-generation verification. A read may be throttled even on a
    ready job. No network read or actual codec is involved.
