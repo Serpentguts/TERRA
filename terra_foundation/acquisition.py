@@ -220,10 +220,13 @@ class Acquisition(Model):
             if worker and self.jobs.value.get(key) == job:
                 self.workers[key] = worker, self.current()
 
+    def _job_costs(self, jobs):
+        return [job.plan.cost for job in jobs]
+
     def _budget(self, key, cost, *, residue=None):
         for name, index in (("principal", 0), ("workspace", 1), ("system", None)):
-            charges = [j.plan.cost for k, j in self.jobs.value.items()
-                       if k != key and j.state != "released" and (index is None or k[index] == key[index])]
+            charges = self._job_costs(j for k, j in self.jobs.value.items()
+                       if k != key and j.state != "released" and (index is None or k[index] == key[index]))
             charges += [v[1] for v in (self.orphans.value if residue is None else residue).values()
                         if index is None or v[0][index] == key[index]]
             for resource, limit in vars(self.limits[name]).items():

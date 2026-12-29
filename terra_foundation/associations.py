@@ -98,6 +98,31 @@ class Gate(Acquisition):
             require(not self.denied(scope))
         return snap
 
+    def _job_costs(self, jobs):
+        # Per aggregate, one acknowledged retained pair can occupy the archive
+        # lane. It still pays every byte, replica and processing charge. No
+        # accumulating credits, no relief for mere holds or interrupted uploads.
+        archived = {(i.asset, i.generation) for e in self.journal.value.values()
+                    if not e.pending for i in e.removed}
+        costs = []
+        for job in jobs:
+            cost = job.plan.cost
+            if (job.state == "ready" and job.asset in self.holds.value
+                    and (job.asset, job.output) in archived):
+                cost = replace(cost, slots=0, abandoned=0)
+                archived.clear()
+            costs.append(cost)
+        return costs
+
+    def _check_replay(self, scope, entry):
+        # Only the resulting set is live. Retracted members must remain denied.
+        if entry.selected and self.denied(scope):
+            raise st.Conflict()
+        for member in entry.selected:
+            asset = self._asset(member.asset, scope)
+            if self.denied(asset) or not self._available(asset):
+                raise st.Conflict()
+
     def _pending(self, asset):
         return super()._pending(asset) or any(
             asset in {i.asset for i in entry.selected + entry.removed}
@@ -296,6 +321,8 @@ class Associations:
                 if (entry.ref != receipt.result or entry.event != event
                         or gate.applied.get(key) != (intent.previous, intent.selected)):
                     raise st.Conflict()
+                if not entry.pending:
+                    gate._check_replay(scope, entry)
                 state.update(entry=entry, snap=snap, replay=True)
                 return receipt, "replay"
             require(key not in gate.intents.value)
@@ -349,6 +376,10 @@ class Associations:
                     gate._abort(state["key"])
                 raise
             gate._acknowledge(state["key"])
+            if state["replay"] and state["entry"].pending:
+                # Resolve only the matching primary commit. Its own pending
+                # marker is gone now. Suppress the reply under any other fence.
+                gate._check_replay(state["key"][:2], state["entry"])
             return result
 
     def deliver(self, request, ref, member, *, acknowledgement=None):

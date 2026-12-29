@@ -381,3 +381,133 @@ class Links(unittest.TestCase):
             with self.assertRaises(sa.exc.DBAPIError), self.engine.begin() as c:
                 c.execute(table.delete().where(table.c.observation_id == ref.observation_id))
         self.assertTrue(self.deliver(ref).last)
+
+    def test_current_and_inherited_replay(self):
+        child = self.stage((self.one.asset,))
+        change = replace(self.new, selected=(child,))
+        event = self.s.confirm(self.request, change)
+        first = self.s.submit(self.request, change, event)
+        self.g.marker(self.stage().asset, uuid4(), "withdraw")
+        self.assertEqual(first, self.s.submit(self.request, change, event))
+        self.g.marker(self.one.asset, uuid4(), "withdraw")
+        with self.assertRaises(st.Conflict):
+            self.s.submit(self.request, change, event)
+        with self.assertRaises(auth.Denied):
+            self.deliver(first.result, replace(child, version=2))
+        self.assertEqual(first, self.store.lookup(self.request, change.command.operation))
+
+    def test_restricted_pending_commit(self):
+        event = self.s.confirm(self.request, self.new)
+        with patch.object(self.g, "_acknowledge", side_effect=Unknown), self.assertRaises(Unknown):
+            self.s.submit(self.request, self.new, event)
+        key = (*self.scope, self.create.operation)
+        self.g.marker(self.one.asset, uuid4(), "withdraw")
+        with self.assertRaises(st.Conflict):
+            self.s.submit(self.request, self.new, uuid4())
+        self.assertTrue(self.g.journal.value[key].pending)
+        for _ in range(2):
+            with self.assertRaises(st.Conflict):
+                self.s.submit(self.request, self.new, event)
+            self.assertFalse(self.g.journal.value[key].pending)
+        self.assertTrue(self.g.denied(self.one.asset))
+        self.assertEqual(self.store.lookup(self.request, self.create.operation).result.revision, 1)
+
+    def test_replay_marker_both_orders(self):
+        event = self.s.confirm(self.request, self.new)
+        first = self.s.submit(self.request, self.new, event)
+        barrier = Barrier(2, timeout=10)
+
+        def replay():
+            barrier.wait()
+            return self.s.submit(self.request, self.new, event)
+
+        with ThreadPoolExecutor(1) as pool:
+            with self.g.lock:
+                task = pool.submit(replay)
+                barrier.wait()
+                self.assertEqual(first, self.s.submit(self.request, self.new, event))
+                self.g.marker(self.one.asset, uuid4(), "pending")
+            with self.assertRaises(st.Conflict):
+                task.result()
+        with self.engine.connect() as c:
+            self.assertEqual(1, c.scalar(sa.select(sa.func.count()).select_from(a.events).where(
+                a.events.c.observation_id == first.result.observation_id)))
+
+    def test_linked_consent_expiry_isolated(self):
+        ref = self.submit(self.new)
+        change = a.Change(self.change(ref, "privacy", privacy="exact", point=self.point),
+                          (self.linked,))
+        expired = self.s.confirm(self.request, change)
+        self.g.clock += 300
+        fresh = self.s.confirm(self.request, change)
+        with self.assertRaises(auth.Denied):
+            self.s.submit(self.request, change, expired)
+        self.assertNotIn((*self.scope, change.command.operation), self.g.intents.value)
+        result = self.s.submit(self.request, change, fresh)
+        self.assertEqual(2, result.result.revision)
+        self.assertTrue(self.deliver(result.result).last)
+
+    def full_removal(self):
+        items = (self.one,) + tuple(self.stage() for _ in range(5))
+        linked = tuple(replace(i, version=2) for i in items)
+        ref = self.submit(replace(self.new, selected=items))
+        return self.submit(self.edit(ref, linked[1:], linked)), linked[1:]
+
+    def test_bounded_full_replacement(self):
+        ref, old = self.full_removal()
+        original = next(iter(self.g.jobs.value.values()))
+        self.g.clock += 181
+        new = self.stage()
+        ref = self.submit(self.edit(ref, old + (new,), old))
+        self.assertTrue(self.deliver(ref, replace(new, version=2)).last)
+        self.submit(self.edit(ref, old, old + (replace(new, version=2),)))
+        self.g.clock += 181
+        with self.assertRaises(Closed):
+            self.stage()
+        self.assertIn(original.source, self.g.store.value)
+        self.assertIn(original.output, self.g.store.value)
+        self.assertIn(original, self.g.jobs.value.values())
+        self.assertTrue({self.one.asset, new.asset} <= self.g.holds.value.keys())
+        self.assertEqual(7, len(self.g.jobs.value))
+
+    def test_archive_never_refunds_storage(self):
+        self.full_removal()
+        for scope in ("principal", "workspace", "system"):
+            prior = self.g.limits[scope]
+            self.g.limits[scope] = replace(prior, replicas=6 * len(fixture()) * 2)
+            with self.assertRaises(Closed):
+                self.stage()
+            self.assertEqual(6, len(self.g.jobs.value))
+            self.g.limits[scope] = prior
+        self.stage()
+
+    def test_interrupted_replacement_race(self):
+        self.full_removal()
+        barrier = Barrier(2, timeout=10)
+
+        def reserve(_):
+            asset = uuid4()
+            self.g.seed(self.scope, asset)
+            key = (*self.scope, uuid4())
+            barrier.wait()
+            with self.g.lock:
+                ticket = self.g.issue(self.scope, asset, "upload", self.request.context)
+                try:
+                    self.g.reserve(ticket, key, preview(fixture(), warned=True, confirmed=True))
+                    return key, asset
+                except Closed:
+                    return None
+
+        with ThreadPoolExecutor(2) as pool:
+            winners = list(filter(None, pool.map(reserve, range(2))))
+        self.assertEqual(1, len(winners))
+        key, asset = winners[0]
+        ticket = self.g.issue(self.scope, asset, "upload", self.request.context)
+        self.g.claim(ticket, key)
+        self.g.clock += 181
+        with self.assertRaises(Closed):
+            self.stage()
+        self.g.reconcile(self.g.issue(self.scope, asset, "inventory", self.request.context), key)
+        self.assertEqual("released", self.g.jobs.value[key].state)
+        self.stage()
+        self.assertTrue(self.g.denied(self.one.asset))
