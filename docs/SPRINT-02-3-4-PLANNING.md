@@ -125,12 +125,92 @@ Future verification floor is 297 Python including 5 live PostGIS, 94 JavaScript 
 including 28 integrity cases. Repeat empty and populated upgrades, drift checks and full record
 comparison including spatial references. Preserve all inherited production requirements.
 
-## Approval decisions
+## 02.3.4.0.1 | Recovery authority and lifecycle amendments
+
+These decisions govern A through D. Use the existing SQL facts and independent simulated
+histories for the first drills. If a required fact cannot be established, keep the effect
+pending and seek schema review. No automatic inference from elapsed time or missing data.
+
+### HIGH-01 | Independent proof and reconciliation (A, E53, E54, E59)
+
+Use separate synthetic authorities with distinct principals and independently restartable
+state. The writer cannot attest its own outcome. The fencing authority closes the attempt
+to new work and witnesses drainage or irrevocable exclusion of every writer, including
+in-flight database transactions. The outcome authority reads the authoritative transaction
+history independently of the restored database and requires a positive terminal abort for
+that exact attempt, or positive commit evidence matching the authoritative revision.
+A fenced writer alone proves neither outcome. Absence from a replica, receipt expiry and
+a caller assertion never establish noncommit. If no terminal evidence survives, stay closed.
+
+The registry binds the proof ID, both issuers, principal, workspace, command, operation,
+attempt, observation revision, affected generations, fence identity, original epochs and
+current recovery checkpoint. Use opaque references only. Record the proof under a conditional
+transition and bind its use to the resulting checkpoint. The maintenance reconciler can
+consume only that recorded proof under current scoped authority. Compare the full vector
+and unspent proof atomically with recording the decision. Advance only this attempt.
+Replay after response loss reads the recorded disposition without another effect. An intervening
+change requires new attestation, never edited proof. A newer restriction survives every branch.
+Contradictory evidence freezes release and triggers operator review. Reconciliation grants no
+content access. Keep unresolved operations beyond the provisional receipt window.
+
+### HIGH-02 | Disposal ordering and accounting (B, E55, E56, E57)
+
+Preservation officers place holds. A distinct release officer records release of one named
+hold under policy. Neither can authorize or dispatch disposal for that copy. The disposal
+approver must be independent of both. The executor may consume only a witnessed claim.
+Every hold change advances the hold sequence and invalidates prior eligibility and approval.
+An unresolved hold request blocks claim. Releasing the last hold requires fresh eligibility
+and approval before disposal. Visibility and scientific eligibility do not change.
+
+Reserve the operation independently before claiming. Under the common generation guard,
+serialize hold registration, new references and the final conditional database transaction.
+The commit of claim, unique token and outbox is the irreversible decision. Physical removal
+is a later effect. Keep exclusion on unknown commit. Witness the exact committed claim
+independently before dispatch. If acknowledgement is lost, query both histories by claim ID.
+A matching committed claim and existing witness allow reconciliation without a new claim.
+A proven commit with a missing witness permits idempotent recording of that same witness
+only after checking the complete authoritative history. Never reconstruct it from a stale
+snapshot. A proven abort retires the attempt. Unknown or contradictory evidence blocks
+dispatch, cancellation and certification. Keep accepting restrictive intents during isolation.
+
+Before each external effect recheck authority, token, copy and outstanding protections.
+Late holds stop unissued dispatch and preserve remaining copies. Record already issued work
+as an incident and reconcile its exact outcome. Never reuse an obsolete token on a new map.
+Record absence separately from overall verification. Apply one conditional accounting entry
+per immutable physical allocation and charge category, independent of retry or repair key.
+Commit the credit and its spent identity together. Replay against the surviving accounting
+history before reopening. Unknown copies keep their charges. Never credit consumed work,
+grant a second archive allowance or certify disposal while a required backup remains.
+
+### MEDIUM-01 | Lost stream recovery (A, E58, E60)
+
+Before releasing a chunk, independently witness a unique admission ID, scoped stream,
+observation and evidence revisions, generation, sender incarnation, sequence, outstanding
+byte count and authority checkpoint. No payload or bearer nonce goes into recovery history.
+Keep one outstanding chunk per stream and two streams globally. Lost admission replies
+cannot be resubmitted as delivery. Stop admissions before reconciling a lost cursor.
+
+The gateway records **drained** only after all sends settle. The independent fence authority
+records **fenced** only after the prior incarnation cannot send again and outstanding effects
+are accounted for, including any already admitted bytes that may arrive. Otherwise record
+**uncertain**, retain the slot and block cutover and release. A local timeout or restart
+cannot attest either terminal state. Conditional close invalidates the nonce and releases
+the slot once against the exact admission and current checkpoint. A lost close reply reads
+the durable disposition. Require fresh authorization for any later stream.
+
+### Review gates
+
+The [permanent register](SPRINT-02-3-0-THREAT-MODEL.md) adds eight unexecuted cases.
+A covers E53, E54, E58 and inventory reconciliation in E59. B covers E55 through E57.
+C and D complete E59 and E60 with isolated restore and relocation. Preserve the 52 prior
+classifications including partial E40, E42 and E48. Counting the eight new cases as
+deferred pending implementation gives 60 total, 19 model-level, 29 partial and 12 deferred.
+These classifications describe planning scope. No new runtime evidence is claimed.
+
+## Remaining approval decisions
 
 Recommend approving A first with independent review before enabling synthetic disposal.
-Decide maintenance proof issuers, separation of hold release and disposal authority, and
-whether the next increment needs an additive SQL journal or can use existing SQL facts
-plus independent simulated histories. Default to simulated histories for the first drills.
+Require separate approval for any persistence changes and for each dependent increment.
 Keep retention schedules, backup expiry attestations, real provider fencing, physical capacity,
 recovery objectives and governance sign-off open before production. No production release
 or evidence deletion follows from this plan.

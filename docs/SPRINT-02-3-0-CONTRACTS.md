@@ -126,3 +126,11 @@ HIGH-07. Use one atomic compare and transition over the complete authority snaps
 MEDIUM-08. The two-command replacement rule above governs exact and non-exact replacements. Membership changes in each command are atomic. Deny stale additions without reversing removal.
 
 MEDIUM-09. Zero acknowledged restriction loss is conditional on independent durable history and at least one trusted, non-rollback witness surviving the supported loss of primary, outbox or individual replicas. Assume non-Byzantine components, serialized authority writes, immutable checkpoint identities and no bypass of the gate. Witness the latest checkpoint vector independently before acknowledgment. Restore must compare against that latest witness even when all restored components agree. Missing, stale or conflicting authority blocks reopening until independently reconciled. Total destruction of authoritative history and witnesses has no unconditional durability guarantee. Stay closed. Synthetic snapshots model these assumptions, not physical durability.
+
+## 02.3.4.0.1 recovery and lifecycle decisions
+
+Apply the [corrective planning decisions](SPRINT-02-3-4-PLANNING.md) to isolated drills.
+Require independent outcome and fence evidence, conditional proof consumption, separate
+hold release and disposal authority, witnessed claim before dispatch, one credit per
+proven allocation and category, and witnessed stream closure. Missing authority keeps
+the affected operation pending. E53 through E60 extend the existing acceptance register.
