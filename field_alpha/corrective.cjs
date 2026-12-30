@@ -23,7 +23,7 @@ async function URLs(context, base, allowed) {
     }
   }
   const hostCheck = await context.request.get(base + "?v=1", {
-    headers: {Host:"invalid.example:8235"}
+    headers: {Host:"invalid.example:8236"}
   });
   assert.equal(hostCheck.status(), 404);
   const p = await context.newPage();
@@ -40,6 +40,19 @@ async function URLs(context, base, allowed) {
 
 const saved = p => p.getByText("Draft saved on this device", {exact:true}).waitFor();
 const go = async (p, id) => {
+  if (id==="journal") {
+    await p.locator("#journalLink").click();
+    await p.locator('#journalLink[aria-current="page"]').waitFor();
+    await p.locator("main h1").filter({hasText:"Field Journal"}).waitFor();
+    return;
+  }
+  if (id==="community") {
+    await p.locator('nav a[href="#groups"]').click();
+    await p.locator('main a[href="#community"]').click();
+    await p.locator('nav a[href="#groups"][aria-current="page"]').waitFor();
+    await p.locator("#frond").waitFor();
+    return;
+  }
   await p.locator('nav a[href="#' + id + '"]').click();
   await p.locator('nav a[href="#' + id + '"][aria-current]').waitFor();
 };
