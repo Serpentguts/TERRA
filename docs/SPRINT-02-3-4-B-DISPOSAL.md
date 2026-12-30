@@ -48,17 +48,21 @@ with real inventory and authoritative graph traversal requires separate review.
   a single-process model. It cannot establish physical erasure, independent durable
   authority, real provider fencing or safety after loss of the supervisor.
 
-## B.1 acceptance assessment pending independent corrective review
+## B.1 ratified retrospective assessment
 
 | Case | Status | Evidence |
 |---|---|---|
-| E55 | Partial | Changed witness types now rejected. Review pending. Lost claim and witness replies, catalog restarts before and after witnessing, stale catalog and contradictory proof |
+| E55 | Model | Changed witness types now rejected. Lost claim and witness replies, catalog restarts before and after witnessing, stale catalog and contradictory proof |
 | E56 | Model | Two individual holds, permanent retraction and two explicitly ordered worker schedules for hold versus claim |
-| E57 | Partial | Strict manifest coverage and changed credit tests now pass. Review pending. Lost storage, inspection and credit replies, repeated reconciliation with a surviving backup, final proof and concurrent credit |
+| E57 | Model | Strict manifest coverage and changed credit tests now pass. Lost storage, inspection and credit replies, repeated reconciliation with a surviving backup, final proof and concurrent credit |
 
-The [60 specifications](SPRINT-02-3-0-THREAT-MODEL.md) now total 22 model-level,
-33 partial and 5 deferred. Part B originally proposed 24/31/5. Independent review
-returned E55 and E57 to partial. E56 remains model-level. E40, E42, E48,
+At v0.2.0-evidence.4 the committed pre-review assessment was 22 model-level,
+33 partial and 5 deferred. Explicit retrospective ratification of A.1 and B.1
+established 24 model-level, 31 partial and 5 deferred across the
+[60 specifications](SPRINT-02-3-0-THREAT-MODEL.md). E55 and E57 returned to
+model level after 53 original checks, 73 corrective scenarios and 30 combined
+claim-restart and accounting schedules passed. This establishes neither physical
+erasure nor distributed durability. E60 remained deferred. E40, E42, E48,
 E58 and E59 remain partial. Ordered workers exercise both serial outcomes without
 claiming exhaustive scheduler coverage. The adapter has no asynchronous provider
 between checking a token and recording its effect.
