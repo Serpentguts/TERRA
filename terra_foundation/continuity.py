@@ -59,6 +59,7 @@ class ContinuityGate(RecoveryGate):
         self.cursors = self.sender.cursors
         self.channel = Cell({})  # admission -> (incarnation, terminal fact or None)
         self.pool = Cell({})  # private non-serving replica sets
+        self.quarantine_id = uuid4()  # Fixed, non-portable namespace.
         self.serving = Cell(uuid4())
         self.allocations = Cell({})
         self.history = Cell(())
@@ -141,7 +142,7 @@ class ContinuityGate(RecoveryGate):
         require(self.jobs.value and all(k[:2] == self.scope and j.state == "ready"
                                        and j.lease is None for k, j in self.jobs.value.items()))
 
-    def _manifest(self):
+    def _manifest(self, custody=DERIVED):
         result = {}
         for key, job in self.jobs.value.items():
             require(key[:2] == self.scope and job.state == "ready")
@@ -154,16 +155,25 @@ class ContinuityGate(RecoveryGate):
                 result[version] = Allocation(self.scope, job.asset, record[3], kind,
                                              job.plan.cost.compressed)
         require(result.keys() == self.inventory.value.keys())
-        return result
+        return {v: item for v, item in result.items() if item.custody == custody}
+
+    def _partition(self):
+        # Route by immutable job binding, never by a supplied object's label.
+        transient = {job.source for job in self.jobs.value.values()}
+        raw, outputs = {}, {}
+        for version, obj in self.store.value.items():
+            (raw if version in transient else outputs)[version] = obj
+        return raw, outputs
 
     def _sets(self):
         require(self.serving.value not in self.pool.value)
-        return {self.serving.value: self.store.value, **self.pool.value}
+        raw, outputs = self._partition()
+        return {self.quarantine_id: raw, self.serving.value: outputs, **self.pool.value}
 
     def _verify(self, sets, ledger):
-        manifest = self._manifest()
-        require(sets.keys() == ledger.keys() and 1 <= len(sets) <= 3)
+        require(sets.keys() == ledger.keys() and 2 <= len(sets) <= 4)
         for replica, objects in sets.items():
+            manifest = self._manifest(RAW if replica == self.quarantine_id else DERIVED)
             require(type(replica) is UUID and _same(ledger[replica], manifest)
                     and type(objects) is dict and objects.keys() == manifest.keys())
             adapter = MemoryAdapter()
@@ -198,7 +208,7 @@ class ContinuityGate(RecoveryGate):
                     and expected.mode == "live" and not self.allocations.value)
             self._stable()
             self.verify_inventory()
-            ledger = {self.serving.value: self._manifest()}
+            ledger = {self.serving.value: self._manifest(), self.quarantine_id: self._manifest(RAW)}
             self._verify(self._sets(), ledger)
             self._commit(expected, (self.allocations, ledger))
 
@@ -227,13 +237,13 @@ class ContinuityGate(RecoveryGate):
             for event in self.history.value:
                 if event[0] == "stage" and event[2].heads[control] == self.control.head:
                     return event[1]
-            require(len(self.allocations.value) < 3)
+            require(len(self.allocations.value) < 4)
             target = uuid4()
             ledger = {**self.allocations.value, target: self._manifest()}
             require(self.charged() + sum(v.size for v in ledger[target].values())
                     <= 3 * 6 * FILE.replicas)
-            pool = {**self.pool.value, target: deepcopy(self.store.value)}
-            self._verify({self.serving.value: self.store.value, **pool}, ledger)
+            pool = {**self.pool.value, target: deepcopy(self._partition()[1])}
+            self._verify({**self._sets(), **pool}, ledger)
             self._commit(expected, (self.pool, pool), (self.allocations, ledger),
                          (self.history, self.history.value + (("stage", target, expected),)))
             return target
@@ -264,8 +274,9 @@ class ContinuityGate(RecoveryGate):
             self.verify_inventory()
             require(not any(s == "pending" for _, s in self.policy.value["markers"].values()))
             old = self.serving.value
-            pool = {**self.pool.value, old: self.store.value}
-            destination = pool.pop(target)
+            raw, outputs = self._partition()
+            pool = {**self.pool.value, old: outputs}
+            destination = {**raw, **pool.pop(target)}
             self._write(expected, (self.store, destination), (self.pool, pool),
                          (self.serving, target), (self.replica, expected.mapping + 1),
                          (self.control, (expected.recovery, "live")),
@@ -367,8 +378,9 @@ class ContinuityGate(RecoveryGate):
 
     def _proposal(self, target, source, version):
         sets = self._sets()
-        require(target != source and target in sets and source in sets)
-        require(version in self.inventory.value and version in sets[source])
+        require(target != source and target in sets and source in sets
+                and self.quarantine_id not in (target, source))
+        require(version in self.allocations.value[target] and version in sets[source])
         replacement = sets[source][version]
         require(type(replacement) is Object and type(sets[target]) is dict)
         require(sets[target].get(version) != replacement or
@@ -402,7 +414,7 @@ class ContinuityGate(RecoveryGate):
             require(kind == "repair" and expected == snap)
             target, source, version = terms
             sets = self._proposal(target, source, version)
-            serving = sets.pop(self.serving.value)
+            serving = {**sets.pop(self.quarantine_id), **sets.pop(self.serving.value)}
             event = ("repair", token, target, source, version, expected)
             self._write(expected, (self.pool, sets), (self.store, serving),
                         (self.history, self.history.value + (event,)), repair=True)

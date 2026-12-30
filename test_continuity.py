@@ -34,6 +34,8 @@ class Continuity(unittest.TestCase):
         self.origin = self.g.serving.value
         self.version = f.one.generation
         self.size = self.g.charged()
+        self.batch = sum(len(self.g.store.value[j.output].data)
+                         for j in self.g.jobs.value.values())
 
     def start(self):
         self.g.mode(self.g.current(), "migration")
@@ -69,7 +71,7 @@ class Continuity(unittest.TestCase):
         receipt = f.store.lookup(f.request, f.create.operation)
         old = g.issue(f.scope, f.one.asset, "inventory", f.request.context)
         target = self.start()
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
         self.publish(target)
         self.assertEqual(g.current().mapping, prior.mapping+1)
         self.assertEqual(g.serving.value, target)
@@ -81,7 +83,7 @@ class Continuity(unittest.TestCase):
         g.finish(f.one.asset, chunk.acknowledgement)
         g.mode(g.current(), "migration")
         self.publish(self.origin)
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
         self.assertEqual(g.current().mapping, prior.mapping+2)
         self.assertEqual(g.serving.value, self.origin)
 
@@ -115,14 +117,14 @@ class Continuity(unittest.TestCase):
         del g.store.value[self.version]
         self.assertRaises(Closed, g.verify_inventory)
         self.assertRaises(Closed, self.sign, "privacy")
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
         self.repair(target, self.origin)
         self.assertEqual(g.verify_inventory(), 4)
         self.assertEqual(g.verify_inventory(), 4)
         self.release()
         self.assertIn(f.one.asset, g.holds.value)
         self.assertTrue(g.denied(f.one.asset))
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
 
     def test_e59_incomplete_or_corrupt_target(self):
         g = self.g
@@ -137,7 +139,7 @@ class Continuity(unittest.TestCase):
         self.release()
         g.mode(g.current(), "migration")
         self.publish(target)
-        self.assertEqual(g.charged(), self.size*2)
+        self.assertEqual(g.charged(), self.size + self.batch)
 
     def test_e60_recovery_supersedes_migration(self):
         g = self.g
@@ -161,7 +163,7 @@ class Continuity(unittest.TestCase):
         self.assertEqual(g.current().mapping, before.mapping)
         self.assertTrue(g.denied(self.f.one.asset))
         self.assertEqual(g.serving.value, self.origin)
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
 
     def terminal(self, ident, status="fenced"):
         g = self.g
@@ -245,7 +247,7 @@ class Continuity(unittest.TestCase):
         self.assertRaises(Unknown, g.repair, g.current(), self.roles["maintenance"], token)
         self.assertRaises(Closed, g.repair, g.current(), self.roles["maintenance"], token)
         self.assertEqual(sum(x[0] == "repair" for x in g.history.value), 1)
-        self.assertEqual(g.charged(), self.size*2)
+        self.assertEqual(g.charged(), self.size + self.batch)
         self.assertTrue(g.denied(self.f.one.asset))
         self.assertIn(self.f.one.asset, g.holds.value)
 
@@ -257,7 +259,7 @@ class Continuity(unittest.TestCase):
         del g.store.value[self.version]
         self.assertRaises(Closed, self.repair, self.origin, target)
         self.assertRaises(Closed, self.sign, "operations")
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
 
     def test_stale_authority_not_restored_from_inventory(self):
         g = self.g
@@ -282,7 +284,7 @@ class Continuity(unittest.TestCase):
         g.pool.lose_reply = True
         self.assertRaises(Unknown, g.stage_copy, snap, self.roles["copy"])
         self.assertRaises(Closed, g.stage_copy, snap, self.roles["copy"])
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
         target = next(iter(g.pool.value))
         self.assertEqual(g.stage_copy(g.current(), self.roles["copy"]), target)
         token = self.permit(target)
@@ -293,7 +295,7 @@ class Continuity(unittest.TestCase):
         self.publish(self.start())
         g.mode(g.current(), "migration")
         self.assertRaises(Closed, g.stage_copy, g.current(), self.roles["copy"])
-        self.assertEqual(g.charged(), 3*self.size)
+        self.assertEqual(g.charged(), self.size + 2*self.batch)
 
     def test_corruption_retires_signoff(self):
         g = self.g
@@ -371,4 +373,21 @@ class Continuity(unittest.TestCase):
         self.release()
         self.assertRaises(t.auth.Denied, self.f.deliver, self.ref)
         self.assertIn(target, g.pool.value)
-        self.assertEqual(g.charged(), 2*self.size)
+        self.assertEqual(g.charged(), self.size + self.batch)
+
+    def test_no_quarantine_relocation_or_repair(self):
+        g = self.g
+        raw = {j.source for j in g.jobs.value.values()}
+        outputs = {j.output for j in g.jobs.value.values()}
+        self.assertEqual(raw, set(g.allocations.value[g.quarantine_id]))
+        target = self.start()
+        self.assertEqual(outputs, set(g.pool.value[target]))
+        self.publish(target)
+        self.assertEqual(outputs, set(g.pool.value[self.origin]))
+        self.assertEqual(raw | outputs, set(g.store.value))
+        self.assertEqual(g.charged(), self.size + self.batch)
+        self.recover()
+        self.assertRaises(Closed, g.approve_repair, g.current(), self.roles["inspect"],
+                          g.quarantine_id, target, next(iter(raw)))
+        self.assertRaises(Closed, g.approve_repair, g.current(), self.roles["inspect"],
+                          target, self.origin, next(iter(raw)))
