@@ -58,6 +58,36 @@ jobs:
           done
           kill -0 "$server"
           echo "23/23 Chromium scripts passed"
+      - name: Run all 13 Field Alpha groups without retries
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          server = subprocess.Popen([sys.executable, "-u", "field_alpha/serve.py"],
+                                    stdout=subprocess.PIPE, text=True)
+          try:
+              url = "http://127.0.0.1:8235/"
+              # The server prints its banner only after binding the loopback socket.
+              if url not in server.stdout.readline():
+                  sys.exit("Field Alpha failed to start")
+              with urlopen(url, timeout=5) as response:
+                  if response.status != 200 or response.read() != Path("field_alpha/index.html").read_bytes():
+                      sys.exit("Unexpected Field Alpha root response")
+
+              # acceptance.cjs awaits corrective.cjs after the original seven groups.
+              result = subprocess.run(["node", "field_alpha/acceptance.cjs"], stdout=subprocess.PIPE, text=True)
+              print(result.stdout, end="")
+              result.check_returncode()
+              if server.poll() is not None or sum(line.startswith("PASS ") for line in result.stdout.splitlines()) != 13:
+                  sys.exit("Incomplete Field Alpha run")
+              print("13/13 Field Alpha groups passed")
+          finally:
+              server.stdout.close()
+              server.kill()
+              server.wait()
       - name: Diagnose runner pressure
         if: failure()
         run: |
