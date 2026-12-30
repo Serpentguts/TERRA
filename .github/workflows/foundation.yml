@@ -81,8 +81,26 @@ jobs:
               result = subprocess.run(["node", "field_alpha/acceptance.cjs"], stdout=subprocess.PIPE, text=True)
               print(result.stdout, end="")
               result.check_returncode()
-              if server.poll() is not None or sum(line.startswith("PASS ") for line in result.stdout.splitlines()) != 13:
-                  sys.exit("Incomplete Field Alpha run")
+              # Pin the reviewed stdout contract of acceptance.cjs and corrective.cjs.
+              expected = [
+                  "PASS shell, generated assets, keyboard and dialog",
+                  "PASS offline draft, observation, note only, identification, teaching and cosmetic milestones",
+                  "PASS reload recovery, literal notes, history and profile separation",
+                  "PASS five destinations at four widths, navigation touch targets",
+                  "PASS request allowlist, CSP denial, unsupported routes and legacy deep links",
+                  "PASS interrupted journal approval, preserved draft after reload, one commit after retry",
+                  "PASS aborted write retry and stale-tab rejection",
+                  "PASS inert queries, exact responses, headers and route denials",
+                  "PASS lesson interrupted, retry once and retain observation: stay",
+                  "PASS lesson interrupted, retry once and retain observation: leave",
+                  "PASS lesson interrupted, retry once and retain observation: back",
+                  "PASS empty, whitespace, image-only, cancel, retry, reload and stale discard",
+                  "PASS legacy whitespace placeholder ignored without startup mutation",
+              ]
+              if server.poll() is not None:
+                  sys.exit("Field Alpha server exited during acceptance")
+              if sorted(result.stdout.removesuffix("\n").split("\n")) != sorted(expected):
+                  sys.exit("Missing, duplicate or invalid Field Alpha result")
               print("13/13 Field Alpha groups passed")
           finally:
               server.stdout.close()
