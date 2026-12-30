@@ -1,6 +1,6 @@
 # Sprint 02.3.4 C | Synthetic portability and recovery continuity
 
-The ratified evidence.4 baseline has 24 model-level, 31 partial and 5 deferred cases. Part B records the E55 and E57 corrections. This increment proposes 25 model-level, 31 partial and 4 deferred pending independent review. The threat model retains the normative scenarios.
+The ratified evidence.4 baseline has 24 model-level, 31 partial and 5 deferred cases. Part B records the E55 and E57 corrections. After C.1 the combined assessment is 23 model-level, 33 partial and 4 deferred pending independent confirmation. The threat model retains the normative scenarios.
 
 ## Operating boundary
 
@@ -17,7 +17,11 @@ E58 advances to model-level through test_e58_both_slots_and_sender_restart cover
 
 E59 stays partial. The index, single-copy repair, stale proof, conflicting inventory, quarantine, hold and double-loss tests exercise guarded recovery. This lab does not integrate a complete Part B disposal and credit cycle with independent remote inventory reconstruction.
 
-E60 advances to partial. The recovery and ordered restriction tests cover superseded publication, witness disruption and sender fencing. Full disaster restoration across independently durable systems remains open. E13, E40, E42 and E48 retain partial status. Other classifications carry forward from ratification.
+E60 advances to partial. The recovery and ordered restriction tests cover superseded publication, witness disruption and sender fencing. Full disaster restoration across independently durable systems remains open. E13, E40, E42 and E48 retain partial status. E43 and E47 remain partial for the combined gate pending independent confirmation. Other classifications carry forward from ratification.
+
+## C.1 checkpoint correction
+
+The missing dataclasses.replace import caused a NameError after a witnessed registry update and masked Unknown on lost replies. Restore the existing checkpoint advance for executing, object creation and external acknowledgement. A database receipt permits reconciliation without another write. An identical retry cannot authorize a new effect after withdrawal. The three test_checkpoint cases failed before the import and passed afterward. The earlier suite totals below describe C only.
 
 The cells can fail and restart separately under one serialized Python supervisor. Its retained authority history and witnesses must survive. Simultaneous rollback of every authority is outside the model. PostgreSQL supplies existing catalog and association transactions only. It does not persist the simulated replica ledger or atomically coordinate providers. No new migration, real parser, physical disposal, production durability or external sender guarantee is implied.
 
@@ -30,8 +34,8 @@ At efa4aca, Python discovery passed 347/347 including 16 continuity and 5 live P
 ## Coverage by acceptance ID
 
 
-* Model-level (25) E21, E22, E27, E34, E35, E36, E37, E38, E39, E41, E43, E44, E45, E46, E47, E49, E50, E51, E52, E53, E54, E55, E56, E57, E58
+* Model-level (23) E21, E22, E27, E34, E35, E36, E37, E38, E39, E41, E44, E45, E46, E49, E50, E51, E52, E53, E54, E55, E56, E57, E58
 
-* Partial (31) E01, E02, E03, E04, E05, E06, E07, E08, E10, E11, E12, E13, E14, E15, E16, E18, E20, E23, E24, E25, E26, E28, E29, E30, E31, E33, E40, E42, E48, E59, E60
+* Partial (33) E01, E02, E03, E04, E05, E06, E07, E08, E10, E11, E12, E13, E14, E15, E16, E18, E20, E23, E24, E25, E26, E28, E29, E30, E31, E33, E40, E42, E43, E47, E48, E59, E60
 
 * Deferred (4) E09, E17, E19, E32

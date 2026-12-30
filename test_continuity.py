@@ -391,3 +391,64 @@ class Continuity(unittest.TestCase):
                           g.quarantine_id, target, next(iter(raw)))
         self.assertRaises(Closed, g.approve_repair, g.current(), self.roles["inspect"],
                           target, self.origin, next(iter(raw)))
+
+    def _reserve_symbolic(self):
+        g = self.g
+        asset = uuid4()
+        key = (*g.scope, uuid4())
+        version = g.seed(g.scope, asset)
+        g.grant(g.scope, "session", "promote", g.clock + 1000)
+        g.step(key, version, "reserved")
+        return key, version, g.issue(g.scope, asset, "promote", "session")
+
+    def _exercise_checkpoint(self, interrupt):
+        g = self.g
+        key, version, work = self._reserve_symbolic()
+
+        def transition(cell, fn, *args, **kwargs):
+            if interrupt:
+                cell.lose_reply = True
+                self.assertRaises(Unknown, fn, *args, **kwargs)
+            else:
+                fn(*args, **kwargs)
+
+        transition(g.registry, g.step, key, version, "executing", work=work)
+        attempt = g.attempts[key]
+        self.assertEqual(attempt.checkpoint, g.current())
+        self.assertEqual(attempt.work, work)
+        g.step(key, version, "executing", work=work)
+        self.assertEqual(g.current(), attempt.checkpoint)
+        transition(g.objects, g.simulate_write, g.current(), key)
+        self.assertEqual(g.attempts[key].checkpoint, g.current())
+        self.assertRaises(Closed, g.simulate_write, g.current(), key)
+        transition(g.registry, g.step, key, version, "external")
+        g.step(key, version, "external")
+        self.assertEqual(g.attempts[key].checkpoint, g.current())
+        transition(g.primary, g.simulate_write, g.current(), key, database=True)
+        self.assertRaises(Closed, g.simulate_write, g.current(), key, database=True)
+        for state in ("committed", "reconciled"):
+            g.step(key, version, state)
+            g.step(key, version, state)
+        self.assertEqual(g.registry.value[key], ("reconciled", version))
+        self.assertEqual(g.primary.value["receipts"][key], version)
+        self.assertEqual([v for v, k in g.objects.value.items() if k == key], [version])
+        self.assertEqual(g.charged(), self.size)
+
+    def test_checkpoint_normal(self):
+        self._exercise_checkpoint(False)
+
+    def test_checkpoint_interrupted(self):
+        self._exercise_checkpoint(True)
+
+    def test_checkpoint_retry_cannot_refresh_authority(self):
+        g = self.g
+        key, version, work = self._reserve_symbolic()
+        g.step(key, version, "executing", work=work)
+        prior = g.current()
+        g.marker(work.asset, uuid4(), "withdraw")
+        g.step(key, version, "executing", work=work)
+        self.assertEqual(g.attempts[key].checkpoint, prior)
+        for snap in (prior, g.current()):
+            self.assertRaises(Closed, g.simulate_write, snap, key)
+        self.assertNotIn(version, g.objects.value)
+        self.assertNotIn(key, g.primary.value["receipts"])

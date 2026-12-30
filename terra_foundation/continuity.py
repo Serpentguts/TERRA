@@ -1,6 +1,6 @@
 """Isolated SIM1 continuity lab. One supervisor, one scope, no provider or route."""
 from copy import deepcopy
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from uuid import UUID, uuid4
 
 from .acquisition import DERIVED, RAW, FILE, MemoryAdapter, Object
