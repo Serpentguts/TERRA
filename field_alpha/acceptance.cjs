@@ -45,6 +45,8 @@ async function run(browser) {
   await shot("Explore");
   await p.keyboard.press("Tab");
   await p.keyboard.press("Enter");
+  // Hash navigation renders asynchronously. Check the destination before focus.
+  await text("h1","Capture");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"main");
   await p.getByRole("button",{name:"Privacy and help"}).click();
   await p.keyboard.press("Escape");
@@ -195,5 +197,8 @@ async function run(browser) {
 }
 (async()=>{
   const browser = await chromium.launch();
-  try { await run(browser); } finally { await browser.close(); }
+  try {
+    await run(browser);
+    await require("./corrective.cjs")(browser, base, allowed);
+  } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

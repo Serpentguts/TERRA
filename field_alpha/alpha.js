@@ -32,6 +32,8 @@ $("#close").onclick = () => $("dialog").close();
 
 let db, state, page, busy = false, pending = 0, blocked = false;
 $(".skip").onclick = event => { event.preventDefault(); main.focus(); };
+let lessonPending = false;
+const hasContent = draft => Boolean(draft && (draft.photo !== -1 || draft.note.trim()));
 const notice = $("#notice");
 const blank = () => ({rev:0, entries:[], draft:null, lesson:false});
 
@@ -75,7 +77,8 @@ function fail(error, retry) {
     const button = document.createElement("button");
     button.textContent = "Retry";
     button.onclick = () => {
-      notice.hidden = true;
+      if (lessonPending) notice.textContent = "Saving lesson...";
+      else notice.hidden = true;
       blocked = false;
       retry();
     };
@@ -99,8 +102,10 @@ function change(next, after) {
     } else if (after) {
       after();
     } else {
-      status("Draft saved on this device");
-      $("#save").disabled = false;
+      status(state.draft ? "Draft saved on this device" : "Empty draft cleared.");
+      $("#save").disabled = !state.draft;
+      $("#discard").hidden = !state.draft;
+      $("#discard").disabled = false;
       if (location.hash !== "#capture") render();
     }
   }, error => {
@@ -116,7 +121,9 @@ function readDraft() {
 function saveDraft() {
   if (busy) { pending = 1; return; }
   $("#save").disabled = true;
-  change({...state, draft:readDraft()});
+  $("#discard").disabled = true;
+  const draft = readDraft();
+  change({...state, draft:hasContent(draft) ? draft : null});
 }
 function commit(next, destination) {
   if (blocked || busy) return;
@@ -165,14 +172,21 @@ function capture() {
     <textarea rows="4" maxlength="600" autocomplete="off" spellcheck="false" id="note" placeholder="Curled tip, tiny hairs, bright green…">${safe(draft.note)}</textarea>
     <small>Fictional notes only. Leave out names and places.</small>
     <p id="status" role="status">${state.draft ? "Draft saved on this device" : "Choose a scene or type a practice note."}</p>
-    <button class="primary" id="save" ${state.draft ? "" : "disabled"}>${icon("journal")}Save to journal</button>`;
+    <button class="primary" id="save" ${state.draft ? "" : "disabled"}>${icon("journal")}Save to journal</button>
+    <button id="discard" class="choice" ${state.draft ? "" : "hidden"}>Discard draft</button>`;
 }
 function bindCapture() {
   $("#note").oninput = saveDraft;
   main.querySelectorAll("input").forEach(el => el.onchange = saveDraft);
+  $("#discard").onclick = () => {
+    if (busy || blocked || !state.draft) return;
+    if (confirm("Discard this draft and its scene? Saved observations will stay in your journal.")) {
+      commit({...state, draft:null}, "journal");
+    }
+  };
   $("#save").onclick = () => {
     const draft = readDraft();
-    if (!draft.note.trim() && draft.photo === -1) {
+    if (!hasContent(draft)) {
       status("Add a feature or choose a scene.");
       return;
     }
@@ -247,6 +261,12 @@ function render() {
   main.innerHTML = entry ? detail(entry) : ({explore,journal,capture,terrarium,community})[page]();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
+  // Lesson writes can outlive their view. Keep navigation available, but
+  // prevent a second edit against the same revision until retry completes.
+  if (lessonPending) {
+    main.querySelectorAll("button,textarea,input").forEach(el => el.disabled = true);
+    return;
+  }
   if (page === "capture") bindCapture();
   if (entry) {
     $("#identify").onclick = () => {
@@ -262,7 +282,16 @@ function render() {
         const message = (id === "frond" ? "Yes! " : "Look again. ") + "A young frond. " + TerraLife.KINDS.fern.fact;
         if (state.lesson) { $("#answer").textContent = message; return; }
         main.querySelectorAll("button").forEach(el=>el.disabled=true);
-        change({...state,lesson:true},()=>{render(); $("#answer").textContent = message; $("#frond").focus();});
+        lessonPending = true;
+        change({...state,lesson:true}, () => {
+          lessonPending = false;
+          notice.hidden = true;
+          render();
+          if (page === "community") {
+            $("#answer").textContent = message;
+            $("#" + id).focus();
+          }
+        });
       };
     }
   }
@@ -274,7 +303,7 @@ window.addEventListener("beforeunload", event => {
   }
 });
 window.addEventListener("hashchange", () => {
-  if (busy || blocked) return;
+  if ((busy || blocked) && !lessonPending) return;
   render();
 });
 function openProfile() {
@@ -286,6 +315,8 @@ function openProfile() {
     db.onversionchange = () => db.close();
     try {
       state = await transact();
+      // Ignore legacy empty placeholders without writing during startup.
+      if (!hasContent(state.draft)) state.draft = null;
       render();
     } catch (error) {
       fail(error,openProfile);

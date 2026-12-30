@@ -20,10 +20,12 @@ class Shell(BaseHTTPRequestHandler):
         pass  # No user-supplied URLs in access logs.
 
     def do_GET(self):
-        if self.headers.get("Host") != f"{HOST}:{PORT}" or self.path not in FILES:
+        # Ignore only the query. Keep the exact, undecoded allowlisted path.
+        resource = self.path.partition("?")[0]
+        if self.headers.get("Host") != f"{HOST}:{PORT}" or resource not in FILES:
             self.send_error(404)
             return
-        path, mime = FILES[self.path]
+        path, mime = FILES[resource]
         data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", mime)

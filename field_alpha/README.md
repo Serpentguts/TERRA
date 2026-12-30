@@ -36,3 +36,13 @@ The unchanged main application passed local Python discovery 350/350 including f
 ## Still blocked
 
 P0b reliability, FA01 cold start, real format handling, full FA03 conflict recovery, FA05 privacy and lock checks, FA08 protected restore and exit, physical-device and accessibility review, security and independent review must precede participant use. FA07 remains separately gated. Sprint 02.3.4 D isolated disaster rehearsal, original 02.3.5 full synthetic integration, compatibility, E09/E32 shared-device protections, E17/E19 disabled-path checks and independent corrective review remain mandatory. Retain the 25 model / 31 partial / 4 deferred register, LOW-01, provisional processing and retention including 90-day receipts, bounded replacement, all inherited privacy and production restrictions. No new acceptance promotion. No production access or real evidence sharing is authorized.
+
+## P0a corrective verification
+
+The same acceptance command now runs the seven original groups followed by six corrective groups in corrective.cjs. Use the server from the worktree being tested. The keyboard check waits for Capture to render before testing main focus. No timeout increase.
+
+- MEDIUM-01. Try /?review=1 and /?utm_source=founder#capture on the loopback origin. Only the path before the first question mark selects a permitted file. Queries are ignored, never used as notebook content. Do not put sensitive data in a URL. Host checks, response policies and denial of unsupported paths remain in force.
+- LOW-02. The Community retry notice remains visible while retrying. Navigation stays available while conflicting writes are disabled. Completion renders the current destination and only writes lesson feedback on Community. Tests cover staying, leaving and browser Back after an aborted lesson.
+- LOW-03. Clearing all text from a note-only draft clears its empty placeholder through the ordinary revision check. A selected scene counts as content. Old blank placeholders are ignored on open without a storage rewrite. Use Discard draft and confirm to remove a populated draft. Cancel retains it. An aborted transaction permits retry, and a conflict requires a reload after copying any unsaved edits.
+
+This is local synthetic coverage only. The release and recovery restrictions above still apply.
