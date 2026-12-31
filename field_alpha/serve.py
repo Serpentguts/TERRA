@@ -3,10 +3,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-HOST, PORT = "127.0.0.1", 8235
+HOST, PORT = "127.0.0.1", 8236
 FILES = {
     "/": (ROOT / "index.html", "text/html; charset=utf-8"),
     "/alpha.css": (ROOT / "alpha.css", "text/css"),
+    "/fixtures.js": (ROOT / "fixtures.js", "text/javascript"),
+    "/guide.js": (ROOT / "guide.js", "text/javascript"),
+    "/portfolio.js": (ROOT / "portfolio.js", "text/javascript"),
     "/alpha.js": (ROOT / "alpha.js", "text/javascript"),
     "/woodland.png": (ROOT / "woodland.png", "image/png"),
     "/life.js": (ROOT.parent / "terrarium-life.js", "text/javascript"),

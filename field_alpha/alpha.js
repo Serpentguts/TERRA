@@ -16,6 +16,10 @@ const paths = {
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="` + paths[name] + '"/></svg>';
 const pages = { explore: "Explore", journal: "Field Journal", capture: "Capture", terrarium: "Terrarium", community: "Community" };
+pages.groups="Groups";
+pages.profile="Profile";
+paths.groups=paths.community;
+paths.profile="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 6 0 0 1 16 0v2Z";
 const images = ["Chanterelles", "Fern", "Ladybug"];
 const descriptions = ["Golden mushrooms on moss", "Curled green fern frond", "Red beetle with black spots"];
 const image = n => `<span class="photo p${n}" role="img" aria-label="Generated: ${descriptions[n]}"></span>`;
@@ -24,8 +28,8 @@ const safe = value => String(value).replaceAll("&","&amp;").replaceAll("<","&lt;
 const privacy = `<span class="privacy">${icon("lock")} Only on this device · Location off</span>`;
 const link = (id, label, symbol) => `<a class="primary" href="#${id}">${icon(symbol)}${label}</a>`;
 const nav = $("nav");
-nav.innerHTML = Object.entries(pages).map(([id,label]) =>
-  `<a href="#${id}"><span>${icon(id)}</span>${label}</a>`).join("");
+nav.innerHTML = ["explore","groups","capture","terrarium","profile"].map(id =>
+  `<a href="#${id}"><span>${icon(id)}</span>${pages[id]}</a>`).join("");
 $("#privacy").innerHTML = icon("lock");
 $("#privacy").onclick = () => $("dialog").showModal();
 $("#close").onclick = () => $("dialog").close();
@@ -39,7 +43,8 @@ const blank = () => ({rev:0, entries:[], draft:null, lesson:false});
 
 // Serialize local edits. The revision comparison and replacement share one
 // transaction, including moving the draft into the journal exactly once.
-function transact(next) {
+const updates=new BroadcastChannel("terra-practice-revision");
+function transact(next,event,onRead) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction("profile", next ? "readwrite" : "readonly");
     const store = tx.objectStore("profile");
@@ -47,7 +52,25 @@ function transact(next) {
     let saved, conflict = false;
     read.onsuccess = () => {
       const prior = read.result === undefined ? blank() : read.result;
-      if (!next) { saved = prior; return; }
+      if (!next) { saved = prior; onRead?.(prior); return; }
+      if (event) {
+        const existing=prior.entries.flatMap(e=>e.events || []).find(e=>e.id===event.id);
+        if (existing && JSON.stringify(existing)===JSON.stringify(event)) { saved=prior; return; }
+        const target=prior.entries.find(e=>e.id===event.observation);
+        const update=next.entries.find(e=>e.id===event.observation);
+        if(!update || update.active!==event.id || update.name!==event.label ||
+           JSON.stringify(update.events.at(-1))!==JSON.stringify(event)) {
+          conflict=true;
+          tx.abort();
+          return;
+        }
+        if (existing || !target || event.expectedRevision!==prior.rev ||
+            eventsOf(target).at(-1)?.id!==event.prior) {
+          conflict=true;
+          tx.abort();
+          return;
+        }
+      }
       if (prior.rev !== state.rev) {
         conflict = true;
         tx.abort();
@@ -89,11 +112,12 @@ function fail(error, retry) {
 function status(text) {
   if ($("#status")) $("#status").textContent = text;
 }
-function change(next, after) {
+function change(next, after,event) {
   if (blocked || busy) return;
   busy = true;
   status("Saving…");
-  transact(next).then(saved => {
+  transact(next,event).then(saved => {
+    updates.postMessage(saved.rev);
     state = saved;
     busy = false;
     if (pending) {
@@ -111,7 +135,7 @@ function change(next, after) {
   }, error => {
     busy = false;
     pending = 0;
-    fail(error, after ? () => change(next, after) : saveDraft);
+    fail(error, after ? () => change(next, after,event) : saveDraft);
   });
 }
 function readDraft() {
@@ -125,17 +149,17 @@ function saveDraft() {
   const draft = readDraft();
   change({...state, draft:hasContent(draft) ? draft : null});
 }
-function commit(next, destination) {
+function commit(next, destination,event) {
   if (blocked || busy) return;
-  main.querySelectorAll("button,textarea,input").forEach(el => el.disabled = true);
+  main.querySelectorAll("button,textarea,input,select").forEach(el => el.disabled = true);
   change(next, () => {
     if (location.hash === "#" + destination) render();
     else location.hash = destination;
-  });
+  },event);
 }
 const title = entry => entry.name || descriptions[entry.photo] || "Field note";
 function card(entry) {
-  return `<a class="row" href="#entry-${entry.id}">
+  return `<a class="row" href="#entry-${safe(entry.id)}">
     ${entry.photo < 0 ? icon("pen") : image(entry.photo)}
     <span><strong>${safe(title(entry))}</strong><small>${date(entry.time)} · ${entry.name ? "Tentative" : "Unknown"}</small></span>
     ${icon("arrow")}</a>`;
@@ -150,15 +174,15 @@ function explore() {
       ${link("capture",state.draft ? "Resume draft" : "New observation","capture")}</div>
     </section>
     <p class="hint">Generated scenes · Practice notes only</p>
-    <div class="heading"><h2>Recent finds</h2><a href="#journal">View all ${icon("arrow")}</a></div>
-    ${draftCard()}${state.entries.slice(0,2).map(card).join("") || `<a class="row" href="#capture">${icon("journal")}<span><strong>Start your field journal</strong><small>Try a scene or write a note.</small></span>${icon("arrow")}</a>`}
+    <div class="heading"><h2>Recent finds</h2><a href="#journal">Field Journal ${icon("arrow")}</a></div>
+    ${draftCard()}${visibleEntries().slice(0,2).map(card).join("") || `<a class="row" href="#capture">${icon("journal")}<span><strong>Start your field journal</strong><small>Try a scene or write a note.</small></span>${icon("arrow")}</a>`}
     <h2>Learn together</h2>
-    <a class="row" href="#community">${image(1)}<span><strong>What is a fiddlehead?</strong><small>Community · Practice card</small></span>${icon("arrow")}</a>`;
+    <a class="row" href="#community">${image(1)}<span><strong>What is a fiddlehead?</strong><small>Botany · Practice card</small></span>${icon("arrow")}</a>`;
 }
 function journal() {
   return `<h1>Field Journal</h1>${privacy}${draftCard()}
     <h2>Observations (${state.entries.length})</h2>
-    ${state.entries.map(card).join("") || "<p>Your saved observations will appear here.</p>"}
+    ${visibleEntries().map(card).join("") || "<p>Your saved observations will appear here.</p>"}
     ${link("capture", state.draft ? "Continue draft" : "New observation", "capture")}
     <p class="hint">This browser only. No photo backup. Clearing site data erases this notebook.</p>`;
 }
@@ -190,7 +214,10 @@ function bindCapture() {
       status("Add a feature or choose a scene.");
       return;
     }
-    const entry = {...draft, id:crypto.randomUUID(), time:Date.now(), name:"", history:[]};
+    const entry = {...draft, id:crypto.randomUUID(), time:Date.now(), name:"", history:[],events:[]};
+    const initial=proposal(entry,"",null,"");
+    entry.events.push(initial);
+    entry.active=initial.id;
     commit({...state, draft:null, entries:[entry,...state.entries]}, "entry-" + entry.id);
   };
 }
@@ -200,11 +227,9 @@ function detail(entry) {
     ${entry.photo >= 0 ? image(entry.photo) : ""}
     <p class="hint">${date(entry.time)} · ${entry.photo < 0 ? "Note only" : "Generated image"} · Saved</p>
     <p class="paper">${safe(entry.note || "No notes yet.")}</p>
-    <label for="name">Tentative identification</label>
-    <input id="name" maxlength="80" autocomplete="off" spellcheck="false" value="${safe(entry.name)}" placeholder="Unknown">
-    <small>${entry.name ? "Tentative" : "Unknown"} · Practice only. Clear the name to return to unknown.</small>
-    <button id="identify" class="primary">Save identification</button>
-    ${entry.history.length ? `<h2>Previous labels</h2>${entry.history.map(n => `<p>${safe(n || "Unknown")}</p>`).join("")}` : ""}`;
+    ${identityEditor(entry)}
+    <button class="choice" id="pin">${personal().pins.includes(entry.id)?"Unpin discovery":"Pin discovery"}</button>
+    <small>Visible when pinned discoveries are enabled on your private profile.</small>`;
 }
 function terrarium() {
   const goals = [
@@ -237,44 +262,61 @@ function terrarium() {
     <p class="hint">Just for fun. No trading, ranking or scientific credit.</p>`;
 }
 function community() {
-  return `<h1>Community</h1><p>Practice together · Nothing is sent</p>
+  return `<a class="back" href="#groups">← Groups · Botany</a><h1>Community</h1><p>Practice together · Nothing is sent</p>
     <article>${image(1)}<div>
       <b>Generated teaching example</b>
       <h2>What is a fiddlehead?</h2>
       <p>Look at the tight spiral. Which part of a fern is unfurling?</p>
       <button id="frond" class="choice">A young frond</button>
       <button id="flower" class="choice">A flower bud</button>
-      <p role="status" id="answer">${state.lesson ? "A young frond. " + TerraLife.KINDS.fern.fact : ""}</p>
+      <a class="back" href="#groups">Skip exercise</a><p role="status" id="answer">${state.lesson ? "A young frond. " + TerraLife.KINDS.fern.fact : ""}</p>
       ${state.lesson ? '<small>Teaching card complete · Fern frond earned</small>' : ""}
     </div></article><p class="hint">Discuss the example in person. Your journal stays private.</p>`;
 }
+let view=0;
 function render() {
+  const ticket=++view;
   if (!state) return;
   const hash = location.hash.slice(1);
-  const entry = state.entries.find(e => "entry-" + e.id === hash);
+  const entry = visibleEntries().find(e => "entry-" + e.id === hash);
   page = entry ? "journal" : Object.hasOwn(pages,hash) ? hash : "explore";
   document.title = pages[page] + " · TERRA";
   for (const a of nav.children) {
-    if (a.hash === "#" + page) a.setAttribute("aria-current","page");
+    if (a.hash === "#" + (page==="community"?"groups":page)) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
   }
-  main.innerHTML = entry ? detail(entry) : ({explore,journal,capture,terrarium,community})[page]();
+  if(page==="journal") $("#journalLink").setAttribute("aria-current","page");
+  else $("#journalLink").removeAttribute("aria-current");
+  if(page==="profile" && !lessonPending) {
+    main.textContent="Opening private collection…";
+    if(document.hidden) return;
+    main.focus({preventScroll:true});
+    window.scrollTo(0,0);
+    // No cached gallery is mounted while waiting for the current persisted profile.
+    transact(null,null,latest=>{
+      if(document.hidden || ticket!==view || location.hash!=="#profile" || busy || blocked) return;
+      state=latest;
+      if(!hasContent(state.draft)) state.draft=null;
+      main.innerHTML=collection(personal());
+      bindProfile();
+    }).catch(()=>{ if(ticket===view) main.textContent="Collection unavailable. Reopen Profile."; });
+    return;
+  }
+  main.innerHTML = entry ? detail(entry) : ({explore,journal,capture,terrarium,community,groups,
+    profile:()=>'<h1>Profile</h1><p>Finish the interrupted lesson to view your collection.</p>'})[page]();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
   // Lesson writes can outlive their view. Keep navigation available, but
   // prevent a second edit against the same revision until retry completes.
   if (lessonPending) {
-    main.querySelectorAll("button,textarea,input").forEach(el => el.disabled = true);
+    main.querySelectorAll("button,textarea,input,select").forEach(el => el.disabled = true);
     return;
   }
+  if (hash==="journal") refreshJournal();
   if (page === "capture") bindCapture();
   if (entry) {
-    $("#identify").onclick = () => {
-      const name = $("#name").value.trim();
-      if (name === entry.name) { location.hash = "journal"; return; }
-      const updated = {...entry,name,history:[entry.name,...entry.history]};
-      commit({...state,entries:state.entries.map(e=>e.id === entry.id ? updated : e)}, "journal");
-    };
+    bindIdentity(entry);
+    $("#pin").onclick=()=>pin(entry.id);
   }
   if (page === "community") {
     for (const id of ["frond","flower"]) {
@@ -296,6 +338,36 @@ function render() {
     }
   }
 }
+function refreshJournal() {
+  const ticket=view;
+  const current=()=>ticket===view && location.hash==="#journal" && page==="journal" &&
+    !$("#name") && !busy && !blocked && !lessonPending;
+  if (!current()) return;
+  transact().then(latest=>{
+    if (!current() || latest.rev===state.rev) return;
+    const focus=main.contains(document.activeElement)?document.activeElement.hash:null;
+    state=latest;
+    if(!hasContent(state.draft)) state.draft=null;
+    main.innerHTML=journal();
+    if(focus) (Array.from(main.querySelectorAll("a")).find(a=>a.hash===focus)||main).focus({preventScroll:true});
+  }).catch(()=>{
+    if(current()) statusJournalError();
+  });
+}
+function statusJournalError() {
+  if(main.querySelector("[role=alert]")) return;
+  const alert=document.createElement("p");
+  alert.setAttribute("role","alert");
+  alert.textContent="Journal refresh failed. Reopen before editing.";
+  main.prepend(alert);
+}
+function refreshCollection() {
+  if(page==="journal") refreshJournal();
+  if(page==="profile" && !busy && !blocked && !$("#personal")) render();
+}
+updates.onmessage=refreshCollection;
+window.addEventListener("pageshow",e=>{if(e.persisted) refreshCollection();});
+document.addEventListener("visibilitychange",refreshCollection);
 window.addEventListener("beforeunload", event => {
   if (busy || blocked) {
     event.preventDefault();
@@ -323,4 +395,8 @@ function openProfile() {
     }
   };
 }
-try { openProfile(); } catch (error) { fail(error,()=>location.reload()); }
+async function start() {
+  if(typeof releases!=="undefined") await Guide.activate(releases[0]);
+  try { openProfile(); } catch (error) { fail(error,()=>location.reload()); }
+}
+start();

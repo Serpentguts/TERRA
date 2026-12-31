@@ -3,8 +3,8 @@
 const {chromium} = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const base = "http://127.0.0.1:8235/";
-const allowed = new Set(["","alpha.js","alpha.css","woodland.png","life.js"].map(n=>base+n));
+const base = "http://127.0.0.1:8236/";
+const allowed = new Set(["","alpha.js","guide.js","fixtures.js","portfolio.js","alpha.css","woodland.png","life.js"].map(n=>base+n));
 
 async function run(browser) {
   const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
@@ -26,7 +26,20 @@ async function run(browser) {
     window.TERRA_INAT_LIVE = true;
   });
   const go = async id => {
-    await p.locator('nav a[href="#'+id+'"]').click();
+    if (id==="journal") {
+    await p.locator("#journalLink").click();
+    await p.locator('#journalLink[aria-current="page"]').waitFor();
+    await p.locator("main h1").filter({hasText:"Field Journal"}).waitFor();
+    return;
+  }
+  if (id==="community") {
+    await p.locator('nav a[href="#groups"]').click();
+    await p.locator('main a[href="#community"]').click();
+    await p.locator('nav a[href="#groups"][aria-current="page"]').waitFor();
+    await p.locator("#frond").waitFor();
+    return;
+  }
+  await p.locator('nav a[href="#'+id+'"]').click();
     await p.locator('nav a[href="#'+id+'"][aria-current=page]').waitFor();
   };
   const text = async (sel, value) => p.locator(sel).filter({hasText:value}).first().waitFor();
@@ -127,14 +140,14 @@ async function run(browser) {
 
   for (const width of [320,390,430,768]) {
     await p.setViewportSize({width,height:760});
-    for (const id of ["explore","capture","community","terrarium","journal"]) {
+    for (const id of ["explore","capture","groups","community","terrarium","profile","journal"]) {
       await go(id);
       assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),id+width);
       assert(await p.locator("nav a").evaluateAll(nodes=>nodes.every(n=>n.offsetWidth>=44 && n.offsetHeight>=44)));
     }
   }
   console.log("PASS five destinations at four widths, navigation touch targets");
-  for (const id of ["map","photo","feed","profile","weather","inat"]) {
+  for (const id of ["map","photo","feed","profile-public","weather","inat"]) {
     await p.evaluate(id=>location.hash=id,id);
     await text("h1","Explore");
   }

@@ -58,7 +58,7 @@ jobs:
           done
           kill -0 "$server"
           echo "23/23 Chromium scripts passed"
-      - name: Run all 13 Field Alpha groups without retries
+      - name: Run 13 Field Alpha and 27 discovery groups without retries
         shell: python
         run: |
           import subprocess
@@ -69,7 +69,7 @@ jobs:
           server = subprocess.Popen([sys.executable, "-u", "field_alpha/serve.py"],
                                     stdout=subprocess.PIPE, text=True)
           try:
-              url = "http://127.0.0.1:8235/"
+              url = "http://127.0.0.1:8236/"
               # The server prints its banner only after binding the loopback socket.
               if url not in server.stdout.readline():
                   sys.exit("Field Alpha failed to start")
@@ -102,6 +102,44 @@ jobs:
               if sorted(result.stdout.removesuffix("\n").split("\n")) != sorted(expected):
                   sys.exit("Missing, duplicate or invalid Field Alpha result")
               print("13/13 Field Alpha groups passed")
+
+              discovery = subprocess.run(["node", "field_alpha/discovery.cjs"], stdout=subprocess.PIPE, text=True)
+              print(discovery.stdout, end="")
+              discovery.check_returncode()
+              expected_discovery = [
+                  "PASS T01",
+                  "PASS T02",
+                  "PASS T03",
+                  "PASS T04",
+                  "PASS T05",
+                  "PASS T06",
+                  "PASS T07",
+                  "PASS T08",
+                  "PASS T09",
+                  "PASS Pin preserves pending proposal",
+                  "PASS Journal refresh and editor isolation",
+                  "PASS P01",
+                  "PASS P02",
+                  "PASS P03",
+                  "PASS P04",
+                  "PASS P05",
+                  "PASS L01",
+                  "PASS L02",
+                  "PASS G01",
+                  "PASS G02",
+                  "PASS G03",
+                  "PASS N01",
+                  "PASS N02",
+                  "PASS N03-shortcuts",
+                  "PASS S01-navigation",
+                  "PASS S02",
+                  "PASS S03-recovery",
+              ]
+              if server.poll() is not None:
+                  sys.exit("Field Alpha server exited during discovery")
+              if sorted(discovery.stdout.removesuffix("\n").split("\n")) != sorted(expected_discovery):
+                  sys.exit("Missing, duplicate or invalid discovery result")
+              print("27/27 discovery groups passed")
           finally:
               server.stdout.close()
               server.kill()

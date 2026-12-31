@@ -1,10 +1,12 @@
-# TERRA Field Alpha P0a | Synthetic local review
+# TERRA Field Alpha P0a.1 | Synthetic local review
+
+[Current implementation, founder walkthrough and acceptance map](P0A1.md). Historical P0a review instructions below use the new isolated port.
 
 Implementation based on planning commit 8079c93 and its parent 0418ae3 above v0.2.0-evidence.5. [Product plan](../docs/SPRINT-02-3-5-FIELD-ALPHA.md) · [Open obligations](../docs/SPRINT-02-3-5-CLOSURE.md) · [Release checklist](../docs/SPRINT-02-3-5-PILOT.md)
 
 ## Review on Windows
 
-From the repository root run `python field_alpha/serve.py`. Open http://127.0.0.1:8235/ in a dedicated disposable browser profile. Keep the server local. Stop with Ctrl+C. Do not serve the checkout as a directory or point this build at the ordinary journal origin. No installation, Flask, provider, database or account is needed to open the notebook. No real data, photos, personal details or locations.
+From the repository root run `python field_alpha/serve.py`. Open http://127.0.0.1:8236/ in a dedicated disposable browser profile. Keep the server local. Stop with Ctrl+C. Do not serve the checkout as a directory or point this build at the ordinary journal origin. No installation, Flask, provider, database or account is needed to open the notebook. No real data, photos, personal details or locations.
 
 1. Open Privacy and help. Explore offers a field question and quick links. Use the central Capture action to select a generated scene or note only. Write fictional features and wait for the draft confirmation.
 2. With the page open, switch DevTools Network to Offline. Move between screens, resume the draft, save it privately and check its detail. Enter a tentative name or leave unknown. Review the previous labels after revising. Go back online before reloading. Use the same browser profile and exact origin to reopen the journal.
@@ -13,7 +15,7 @@ From the repository root run `python field_alpha/serve.py`. Open http://127.0.0.
 
 ## Isolation and design
 
-- Dedicated loopback origin and explicit path list. Only the shell, stylesheet, alpha script, generated three-panel image and existing terra-life facts script (terrarium-life.js) are served. No API, Flask route, directory listing, remote fonts, camera, photo picker, worker, user-provided image URL, agent, location lookup, weather, tiles, publication or analytics. Browser policy denies connections, framing, form submission, workers and location/camera/microphone access. No browser storage key, token or journal import from the main app. A different origin isolates storage, not access by another person with the same browser profile.
+- Dedicated loopback origin and explicit path list. Only the shell, stylesheet, alpha, guide, fixture and portfolio scripts, generated three-panel image and existing terra-life facts script (terrarium-life.js) are served. No API, Flask route, directory listing, remote fonts, camera, photo picker, worker, user-provided image URL, agent, location lookup, weather, tiles, publication or analytics. Browser policy denies connections, framing, form submission, workers and location/camera/microphone access. No browser storage key, token or journal import from the main app. A different origin isolates storage, not access by another person with the same browser profile.
 - Reuses the five-position bottom bar and central action pattern, journal-to-detail workflow, naturalist prompt concept, living jar motif and TerraLife fern fact. Independent presentation avoids loading legacy scripts with local persistence or network side effects. The new jar is a static inline illustration. The only photographic material is an AI-generated practice sheet in woodland.png. Teaching examples and tentative IDs are not scientific references.
 - One IndexedDB record in terra-field-alpha-p0a stores a single resumable draft, observations, prior tentative labels and practice completion. Only the fixture index is retained for an image. A read/write transaction compares the saved revision before replacing the record. Approval appends the observation and clears the draft together. Same-tab edits serialize. A stale writer stops with the text visible for manual copying. A failed write shows a retry action. Concurrent merge resolution and multi-draft management are outside P0a.
 - The entire notebook is rewritten on each save. Intended for a small synthetic session only. No server backup, photo-inclusive backup, encryption guarantee, application lock, recovery from profile deletion or cross-device synchronization. Only successfully committed drafts survive closing. Single-tab offline interaction after loading was exercised. No service worker or verified cold offline start. The local server is required for a fresh load. Do not use as evidence custody.
@@ -25,9 +27,10 @@ With the server running, in a second PowerShell window using the existing Playwr
 ```powershell
 $env:NODE_PATH = "$env:USERPROFILE\TERRA\node_modules"
 node field_alpha/acceptance.cjs
+node field_alpha/discovery.cjs
 ```
 
-Set P0A_SHOTS to an existing output directory to save five 390 × 844 screenshots. The script uses fresh synthetic browser contexts. The separate command leaves the existing 23-script workflow unchanged. Run it in addition to the main suite. No automatic hosted coverage is claimed.
+Set P0A_SHOTS to an existing output directory to save five 390 × 844 screenshots. The script uses fresh synthetic browser contexts. The separate command leaves the existing 23-script workflow unchanged. Run it in addition to the main suite. The workflow now requires both suites. Fresh hosted results require separate publication approval.
 
 Local verification passed seven grouped checks including keyboard focus, dialog escape, 320/390/430/768 CSS pixel widths, 44-pixel navigation targets, offline practice, tentative labels, reload, fresh profile, stale tabs, interrupted storage and journal approval. The test intercepts requests and aborts unexpected destinations, checks CSP blocks attempted fetches before dispatch, and independently verifies the loopback server rejects non-allowlisted routes. Legacy deep links do not activate other screens. It checks a simulated transaction abort, not physical disk exhaustion. Physical phones, camera, accessibility services, adversarial device isolation, prolonged offline operation and participant usability were not verified.
 
