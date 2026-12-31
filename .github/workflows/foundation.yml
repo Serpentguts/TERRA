@@ -58,7 +58,7 @@ jobs:
           done
           kill -0 "$server"
           echo "23/23 Chromium scripts passed"
-      - name: Run 13 Field Alpha and 25 discovery groups without retries
+      - name: Run 13 Field Alpha and 27 discovery groups without retries
         shell: python
         run: |
           import subprocess
@@ -116,6 +116,8 @@ jobs:
                   "PASS T07",
                   "PASS T08",
                   "PASS T09",
+                  "PASS Pin preserves pending proposal",
+                  "PASS Journal refresh and editor isolation",
                   "PASS P01",
                   "PASS P02",
                   "PASS P03",
@@ -137,7 +139,7 @@ jobs:
                   sys.exit("Field Alpha server exited during discovery")
               if sorted(discovery.stdout.removesuffix("\n").split("\n")) != sorted(expected_discovery):
                   sys.exit("Missing, duplicate or invalid discovery result")
-              print("25/25 discovery groups passed")
+              print("27/27 discovery groups passed")
           finally:
               server.stdout.close()
               server.kill()

@@ -72,7 +72,19 @@ function pin(id,first=false) {
   if(!visibleEntries().some(e=>e.id===id)) return;
   const pins=p.pins.filter(k=>k!==id);
   if(first || pins.length===p.pins.length) pins.unshift(id);
-  commit({...state,personal:{...p,pins}},location.hash.slice(1));
+  const next={...state,personal:{...p,pins}};
+  const button=$("#pin");
+  if (!button) return commit(next,"profile");
+  if (busy || blocked) return;
+  // Keep the editor and its selected guide snapshot alive across retries.
+  const route=location.hash;
+  const controls=main.querySelectorAll("button");
+  controls.forEach(el=>el.disabled=true);
+  change(next,()=>{
+    controls.forEach(el=>el.disabled=false);
+    button.textContent=pins.includes(id)?"Unpin discovery":"Pin discovery";
+    if(location.hash!==route) render();
+  });
 }
 function bindProfile() {
   $("#edit").onclick=editProfile;

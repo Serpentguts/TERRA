@@ -312,6 +312,7 @@ function render() {
     main.querySelectorAll("button,textarea,input,select").forEach(el => el.disabled = true);
     return;
   }
+  if (hash==="journal") refreshJournal();
   if (page === "capture") bindCapture();
   if (entry) {
     bindIdentity(entry);
@@ -337,7 +338,31 @@ function render() {
     }
   }
 }
+function refreshJournal() {
+  const ticket=view;
+  const current=()=>ticket===view && location.hash==="#journal" && page==="journal" &&
+    !$("#name") && !busy && !blocked && !lessonPending;
+  if (!current()) return;
+  transact().then(latest=>{
+    if (!current() || latest.rev===state.rev) return;
+    const focus=main.contains(document.activeElement)?document.activeElement.hash:null;
+    state=latest;
+    if(!hasContent(state.draft)) state.draft=null;
+    main.innerHTML=journal();
+    if(focus) (Array.from(main.querySelectorAll("a")).find(a=>a.hash===focus)||main).focus({preventScroll:true});
+  }).catch(()=>{
+    if(current()) statusJournalError();
+  });
+}
+function statusJournalError() {
+  if(main.querySelector("[role=alert]")) return;
+  const alert=document.createElement("p");
+  alert.setAttribute("role","alert");
+  alert.textContent="Journal refresh failed. Reopen before editing.";
+  main.prepend(alert);
+}
 function refreshCollection() {
+  if(page==="journal") refreshJournal();
   if(page==="profile" && !busy && !blocked && !$("#personal")) render();
 }
 updates.onmessage=refreshCollection;

@@ -109,6 +109,18 @@ async function run(browser){
  await find("Lunea alba");await p.keyboard.press("ArrowDown");await p.keyboard.press("Enter");
  assert.match(await p.innerText("#preview"),/Lunéa alba/);assert.deepEqual(await read(p),one);
  pass("T04");
+ await p.fill("#reason","Keep these clues");
+ const preview=await p.innerText("#preview");
+ await abort(p);
+ await click("#pin");await wait("#notice");
+ await click("#notice button");
+ await p.getByText("Unpin discovery",{exact:true}).waitFor();
+ await click("#pin");await p.getByText("Pin discovery",{exact:true}).waitFor();
+ assert.equal(await p.inputValue("#reason"),"Keep these clues");
+ assert.equal(await p.inputValue("#name"),"Lunavela ficta");
+ assert.equal(await p.innerText("#preview"),preview);
+ assert.deepEqual((await read(p)).entries,one.entries);
+ pass("Pin preserves pending proposal");
  await p.fill("#reason","Shape suggests a match, underside unclear.");
  await save();
  for(const q of ["Spiral fern","","Lunea alba"]){
@@ -177,6 +189,27 @@ async function run(browser){
  }));
  await p.reload();await wait("#name");
  pass("T08");
+ const mirror=await ctx.newPage();
+ await mirror.goto(root+"#journal");
+ await mirror.waitForSelector(".row");
+ for(const [writer,reader,label] of [[p,mirror,"New A"],[mirror,p,"New B"]]){
+   if(writer===mirror) await writer.click(".row");
+   await writer.fill("#name",label);
+   await writer.click("#identify");
+   await writer.waitForSelector(".row");
+   await reader.locator(".row").filter({hasText:label}).waitFor();
+ }
+ await entry();
+ await p.fill("#reason","Unfinished");
+ await p.evaluate(()=>{window.changed=false;updates.addEventListener("message",()=>{window.changed=true;},{once:true});});
+ await mirror.click(".row");await mirror.fill("#name","New C");await mirror.click("#identify");
+ await p.waitForFunction(()=>window.changed);
+ assert.equal(await p.inputValue("#reason"),"Unfinished");
+ await click("#pin");await wait("#notice");
+ assert.equal(await p.inputValue("#reason"),"Unfinished");
+ assert.equal((await read(p)).entries[0].name,"New C");
+ await mirror.close();await p.reload();await wait("#name");
+ pass("Journal refresh and editor isolation");
  assert(await p.evaluate(async()=>{
    const original=state.entries[0];
    const roots=Guide.search("a"); // Exercise broad, unranked results as well.
